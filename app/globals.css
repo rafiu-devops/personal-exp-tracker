@@ -54,6 +54,7 @@ body {
   color: var(--foreground);
   font-family: var(--font-sans), system-ui, -apple-system, sans-serif;
   overscroll-behavior-y: none;
+  transition: background-color 160ms ease, color 160ms ease;
 }
 
 /* Hide scrollbars on horizontal chip rows */
