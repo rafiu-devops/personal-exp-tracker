@@ -50,6 +50,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, [theme]);
 
   const setTheme = useCallback((next: Theme) => {
+    const isDark = next === "dark" || (next === "system" && systemPrefersDark());
+    document.documentElement.classList.toggle("dark", isDark);
+    document.documentElement.style.colorScheme = isDark ? "dark" : "light";
+    setResolved(isDark ? "dark" : "light");
     setThemeState(next);
     localStorage.setItem(STORAGE_KEY, next);
   }, []);
