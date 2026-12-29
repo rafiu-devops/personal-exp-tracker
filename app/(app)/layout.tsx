@@ -1,4 +1,4 @@
-import { AuthGuard } from "@/components/auth-guard";
+﻿import { AuthGuard } from "@/components/auth-guard";
 import { AppShell } from "@/components/layout/app-shell";
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
@@ -8,3 +8,4 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     </AuthGuard>
   );
 }
+

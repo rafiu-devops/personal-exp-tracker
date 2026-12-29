@@ -1,9 +1,11 @@
-"use client";
+﻿"use client";
 
 import { useState } from "react";
 import { useData } from "@/lib/data-context";
 import { Button, Chip, FormField, Input, Sheet } from "@/components/ui";
-import { CATEGORY_COLOR_CHOICES, CATEGORY_ICON_CHOICES } from "@/lib/categories";
+import { CATEGORY_COLOR_CHOICES } from "@/lib/categories";
+import { CATEGORY_ICON_OPTIONS, type CategoryIconName } from "@/lib/illustrations";
+import { Illustration } from "@/components/illustrations";
 import { PlusIcon } from "@/components/icons";
 import { useToast } from "@/components/toast";
 import { cn } from "@/lib/cn";
@@ -19,7 +21,7 @@ export function CategoryPicker({
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
-  const [icon, setIcon] = useState(CATEGORY_ICON_CHOICES[0]);
+  const [icon, setIcon] = useState<CategoryIconName>(CATEGORY_ICON_OPTIONS[0].name);
   const [color, setColor] = useState(CATEGORY_COLOR_CHOICES[0]);
   const [saving, setSaving] = useState(false);
 
@@ -51,7 +53,7 @@ export function CategoryPicker({
             active={value === category.id}
             onClick={() => onChange(category.id)}
           >
-            <span>{category.icon}</span>
+            <Illustration name={category.icon} size={18} />
             {category.name}
           </Chip>
         ))}
@@ -82,20 +84,23 @@ export function CategoryPicker({
           </FormField>
           <div>
             <p className="mb-2 text-sm font-medium text-foreground/70">Icon</p>
-            <div className="grid grid-cols-8 gap-1.5">
-              {CATEGORY_ICON_CHOICES.map((choice) => (
+            <div className="grid grid-cols-6 gap-1.5">
+              {CATEGORY_ICON_OPTIONS.map((option) => (
                 <button
-                  key={choice}
+                  key={option.name}
                   type="button"
-                  onClick={() => setIcon(choice)}
+                  onClick={() => setIcon(option.name)}
+                  title={option.label}
+                  aria-label={option.label}
+                  aria-pressed={icon === option.name}
                   className={cn(
-                    "flex h-9 items-center justify-center rounded-xl border text-lg transition",
-                    icon === choice
-                      ? "border-brand bg-brand/10"
-                      : "border-transparent bg-surface-muted"
+                    "flex h-10 items-center justify-center rounded-[24px] border-0 transition",
+                    icon === option.name
+                      ? "border-0 bg-brand/10"
+                      : "border-0 bg-surface-muted hover:bg-surface"
                   )}
                 >
-                  {choice}
+                  <Illustration name={option.name} size={22} />
                 </button>
               ))}
             </div>
@@ -110,8 +115,8 @@ export function CategoryPicker({
                   onClick={() => setColor(choice)}
                   aria-label={`Colour ${choice}`}
                   className={cn(
-                    "h-8 w-8 rounded-full ring-offset-2 ring-offset-surface transition",
-                    color === choice ? "ring-2 ring-brand" : ""
+                    "h-8 w-8 rounded-full shadow-clay-inset shadow-clay-inset transition",
+                    color === choice ? "shadow-clay-inset shadow-clay-inset" : ""
                   )}
                   style={{ background: choice }}
                 />
@@ -123,3 +128,4 @@ export function CategoryPicker({
     </>
   );
 }
+

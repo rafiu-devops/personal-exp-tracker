@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import Link from "next/link";
 import { Suspense, useMemo, useState } from "react";
@@ -16,6 +16,7 @@ import {
   Spinner,
 } from "@/components/ui";
 import { EditIcon, TrashIcon } from "@/components/icons";
+import { Illustration } from "@/components/illustrations";
 import { SettlementSheet, type SettlementPreset } from "@/components/settlement/settlement-sheet";
 import { useAuth } from "@/lib/auth-context";
 import { useData } from "@/lib/data-context";
@@ -23,17 +24,17 @@ import { useToast } from "@/components/toast";
 import { computeSelfLedger } from "@/lib/balances";
 import { formatDate, formatMoney } from "@/lib/format";
 import { SELF_ID } from "@/lib/types";
-import { useOnline } from "@/lib/online";
+import { ConfirmDialog } from "@/components/clay";
 
 function ExpenseDetailInner() {
   const searchParams = useSearchParams();
   const id = searchParams.get("id") ?? "";
   const router = useRouter();
   const { profile } = useAuth();
-  const online = useOnline();
   const {
     expenses,
     settlements,
+    credits,
     groups,
     resolveCategory,
     resolveName,
@@ -48,7 +49,10 @@ function ExpenseDetailInner() {
 
   const currency = profile?.currency ?? "PKR";
   const expense = expenses.find((e) => e.id === id);
-  const ledger = useMemo(() => computeSelfLedger(expenses, settlements), [expenses, settlements]);
+  const ledger = useMemo(
+    () => computeSelfLedger(expenses, settlements, undefined, credits),
+    [expenses, settlements, credits]
+  );
 
   if (!expense) {
     return (
@@ -61,7 +65,7 @@ function ExpenseDetailInner() {
             </div>
           ) : (
             <EmptyState
-              icon="🤔"
+              icon={<Illustration name="not-found" size={40} />}
               title="Expense not found"
               description="It may have been deleted."
               action={
@@ -90,7 +94,6 @@ function ExpenseDetailInner() {
       await deleteExpense(expense.id);
       toast("Expense deleted", "success");
       router.push("/expenses");
-      if (online) router.refresh();
     } catch {
       toast("Could not delete the expense", "error");
       setDeleting(false);
@@ -98,10 +101,10 @@ function ExpenseDetailInner() {
   };
 
   return (
-    <div className="space-y-5">
+    <div className="expense-detail-page space-y-5">
       <PageHeader
         title={expense.title?.trim() || category?.name || "Expense"}
-        subtitle={`${category?.icon ?? ""} ${category?.name ?? "Uncategorised"} · ${formatDate(expense.date)}`}
+        subtitle={`${category?.name ?? "Uncategorised"} · ${formatDate(expense.date)}`}
         back="/expenses"
         actions={
           <div className="flex items-center gap-1">
@@ -138,8 +141,9 @@ function ExpenseDetailInner() {
           {isShared ? <Badge tone="brand">Shared</Badge> : <Badge>Personal</Badge>}
           {group && <Badge tone="neutral">{group.name}</Badge>}
           {account && (
-            <Badge tone="neutral">
-              {account.icon} {account.name}
+            <Badge tone="neutral" className="gap-1.5">
+              <Illustration name={account.icon} size={16} />
+              {account.name}
             </Badge>
           )}
         </div>
@@ -218,28 +222,40 @@ function ExpenseDetailInner() {
                   })
                 )
               ) : expense.participantIds.includes(SELF_ID) ? (
-                <div className="flex items-center gap-3">
-                  <Avatar name={resolveName(expense.payerId)} size={34} />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium">You owe {resolveName(expense.payerId)}</p>
-                    <p className="text-xs text-foreground/50">
-                      Your share {formatMoney(selfSplit?.owedAmount ?? 0, currency)}
-                    </p>
-                  </div>
-                  <Button
-                    size="sm"
-                    variant="soft"
-                    onClick={() =>
-                      setPreset({
-                        personId: expense.payerId,
-                        direction: "iOwe",
-                        amount: selfSplit?.owedAmount ?? 0,
-                      })
-                    }
-                  >
-                    Settle
-                  </Button>
-                </div>
+                (() => {
+                  const netWithPayer = ledger.get(expense.payerId) ?? 0;
+                  const amountOwed = netWithPayer < 0 ? Math.abs(netWithPayer) : 0;
+                  return (
+                    <div className="flex items-center gap-3">
+                      <Avatar name={resolveName(expense.payerId)} size={34} />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-medium">
+                          {amountOwed > 0
+                            ? `You owe ${resolveName(expense.payerId)}`
+                            : `Settled with ${resolveName(expense.payerId)}`}
+                        </p>
+                        <p className="text-xs text-foreground/50">
+                          Your share {formatMoney(selfSplit?.owedAmount ?? 0, currency)}
+                        </p>
+                      </div>
+                      {amountOwed > 0 && (
+                        <Button
+                          size="sm"
+                          variant="soft"
+                          onClick={() =>
+                            setPreset({
+                              personId: expense.payerId,
+                              direction: "iOwe",
+                              amount: amountOwed,
+                            })
+                          }
+                        >
+                          Settle
+                        </Button>
+                      )}
+                    </div>
+                  );
+                })()
               ) : (
                 <p className="text-sm text-foreground/60">
                   You are not part of this expense, so it doesn&apos;t affect your balance.
@@ -250,26 +266,19 @@ function ExpenseDetailInner() {
         </>
       )}
 
-      <Sheet
+      <ConfirmDialog
         open={confirmOpen}
         onClose={() => setConfirmOpen(false)}
         title="Delete expense?"
-        footer={
-          <div className="flex gap-3">
-            <Button variant="secondary" fullWidth onClick={() => setConfirmOpen(false)}>
-              Cancel
-            </Button>
-            <Button variant="danger" fullWidth loading={deleting} onClick={remove}>
-              Delete
-            </Button>
-          </div>
-        }
+        confirmLabel="Delete expense"
+        loading={deleting}
+        onConfirm={remove}
       >
         <p className="text-sm text-foreground/70">
           This permanently removes the expense. Any shared balances will recalculate
           automatically.
         </p>
-      </Sheet>
+      </ConfirmDialog>
 
       <SettlementSheet
         open={preset !== null}
@@ -294,3 +303,4 @@ export default function ExpenseDetailPage() {
     </Suspense>
   );
 }
+

@@ -1,8 +1,9 @@
-"use client";
+﻿"use client";
 
 import { useEffect, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
+import { Illustration } from "@/components/illustrations";
 import { Spinner } from "@/components/ui";
 
 export function AuthGuard({ children }: { children: ReactNode }) {
@@ -18,7 +19,7 @@ export function AuthGuard({ children }: { children: ReactNode }) {
   if (!configured) {
     return (
       <div className="flex min-h-dvh flex-col items-center justify-center gap-3 px-6 text-center">
-        <span className="text-4xl">🔧</span>
+        <Illustration name="warning" size={44} />
         <h1 className="text-lg font-semibold">Firebase isn&apos;t configured</h1>
         <p className="max-w-sm text-sm text-foreground/60">
           Add your Firebase keys to <code>.env.local</code> (see{" "}
@@ -46,3 +47,4 @@ export function AuthGuard({ children }: { children: ReactNode }) {
 
   return <>{children}</>;
 }
+

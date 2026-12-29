@@ -1,22 +1,20 @@
-"use client";
+﻿"use client";
 
 import Link from "next/link";
 import { useMemo, useState } from "react";
-import { PageHeader } from "@/components/layout/page-header";
-import { ThemeToggle } from "@/components/layout/theme-toggle";
 import { useSidebar } from "@/components/layout/sidebar";
 import {
   Avatar,
-  Button,
-  Card,
   EmptyState,
   MoneyText,
-  SectionTitle,
 } from "@/components/ui";
 import { ExpenseItem } from "@/components/expenses/expense-item";
-import { CategoryChart } from "@/components/dashboard/category-chart";
+import { DonutChart } from "@/components/dashboard/category-chart";
+import { Illustration } from "@/components/illustrations";
 import { SettlementSheet, type SettlementPreset } from "@/components/settlement/settlement-sheet";
-import { EyeIcon, EyeOffIcon, GroupIcon, PlusIcon, UsersIcon } from "@/components/icons";
+import { useAddExpenseSheet } from "@/components/expenses/add-expense-sheet";
+import { BellIcon, EyeIcon, EyeOffIcon } from "@/components/icons";
+import { useNotifications } from "@/lib/notifications";
 import { useAuth } from "@/lib/auth-context";
 import { useData } from "@/lib/data-context";
 import { useBalanceVisibility } from "@/lib/balance-visibility";
@@ -24,30 +22,29 @@ import { computeAccountBalances, totalAccountBalance } from "@/lib/accounts";
 import { computeSelfBalances } from "@/lib/balances";
 import { categoryBreakdown, dashboardTotals, recentExpenses } from "@/lib/selectors";
 import { formatMoney, startOfMonthISO } from "@/lib/format";
+import { ClayCard as Card, IconTile, SectionLabel } from "@/components/clay";
 
 export default function DashboardPage() {
   const { profile } = useAuth();
   const { open: openSidebar } = useSidebar();
   const { hidden, toggle } = useBalanceVisibility();
-  const { expenses, settlements, categories, accounts, incomes, transfers, resolveName } =
+  const { unreadCount } = useNotifications();
+  const { openAddExpense } = useAddExpenseSheet();
+  const { expenses, settlements, credits, categories, accounts, incomes, transfers, resolveName, loading } =
     useData();
   const currency = profile?.currency ?? "PKR";
   const [settlePreset, setSettlePreset] = useState<SettlementPreset | null>(null);
 
   const totals = useMemo(() => dashboardTotals(expenses), [expenses]);
   const balances = useMemo(
-    () => computeSelfBalances(expenses, settlements),
-    [expenses, settlements]
+    () => computeSelfBalances(expenses, settlements, credits),
+    [expenses, settlements, credits]
   );
   const accountBalances = useMemo(
-    () => computeAccountBalances(accounts, expenses, settlements, incomes, transfers),
-    [accounts, expenses, settlements, incomes, transfers]
+    () => computeAccountBalances(accounts, expenses, settlements, incomes, transfers, credits),
+    [accounts, expenses, settlements, incomes, transfers, credits]
   );
   const netWorth = useMemo(() => totalAccountBalance(accountBalances), [accountBalances]);
-  const balanceById = useMemo(
-    () => new Map(accountBalances.map((b) => [b.accountId, b.balance])),
-    [accountBalances]
-  );
   const breakdown = useMemo(
     () =>
       categoryBreakdown(expenses, { from: startOfMonthISO() }).map((entry) => {
@@ -55,7 +52,7 @@ export default function DashboardPage() {
         return {
           name: category?.name ?? "Other",
           value: entry.total,
-          color: category?.color ?? "#64748b",
+          color: category?.color ?? "var(--clay-category-other)",
         };
       }),
     [expenses, categories]
@@ -64,33 +61,64 @@ export default function DashboardPage() {
 
   const firstName = (profile?.name ?? "there").split(" ")[0];
 
+  if (loading) {
+    return (
+      <div className="dashboard-page" aria-busy="true" aria-label="Loading dashboard">
+        <div className="dashboard-skeleton-header dashboard-skeleton-card" />
+        <div className="dashboard-skeleton-balance dashboard-skeleton-card" />
+        <div className="dashboard-skeleton-trio">
+          <div className="dashboard-skeleton-card" /><div className="dashboard-skeleton-card" />
+        </div>
+        <div className="dashboard-skeleton-actions">
+          <div className="dashboard-skeleton-card" /><div className="dashboard-skeleton-card" />
+        </div>
+        <div className="dashboard-skeleton-chart dashboard-skeleton-card" />
+      </div>
+    );
+  }
+
   return (
-    <div className="space-y-5">
-      <PageHeader
-        title={`Hi, ${firstName}`}
-        subtitle="Here's your money at a glance"
-        leading={
+    <div className="dashboard-page">
+      <header className="dashboard-header">
+        <div className="dashboard-greeting">
+          <button type="button" onClick={openSidebar} aria-label="Open menu" className="dashboard-avatar overflow-hidden">
+            {profile?.photoURL ? <img src={profile.photoURL} alt="" className="h-full w-full object-cover" /> : (profile?.name ?? "You").split(/\s+/).map((part) => part[0]).slice(0,2).join("").toUpperCase()}
+          </button>
+          <div className="min-w-0">
+            <h1 className="dashboard-hi">Hi, {firstName}</h1>
+            <p className="dashboard-subtitle">Here&apos;s your money at a glance</p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <Link
+            href="/notifications"
+            aria-label={unreadCount > 0 ? `Notifications (${unreadCount} unread)` : "Notifications"}
+            className="relative flex h-11 w-11 items-center justify-center rounded-[16px] bg-surface text-foreground shadow-clay transition-transform active:scale-[.96]"
+          >
+            <BellIcon className="h-5 w-5" />
+            {unreadCount > 0 && (
+              <span className="absolute right-2.5 top-2.5 h-2.5 w-2.5 rounded-full bg-negative" />
+            )}
+          </Link>
           <button
             type="button"
-            onClick={openSidebar}
-            aria-label="Open menu"
-            className="shrink-0 rounded-full transition active:scale-95"
+            onClick={() => openAddExpense({ kind: "personal" })}
+            className="dashboard-add-button"
           >
-            <Avatar name={profile?.name ?? "You"} src={profile?.photoURL} size={40} />
+            Add expense
           </button>
-        }
-        actions={<ThemeToggle />}
-      />
+        </div>
+      </header>
 
       {/* Headline balance */}
-      <Card className="bg-gradient-to-br from-brand to-indigo-500 text-brand-foreground">
+      <Card className="dashboard-balance">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-sm/relaxed opacity-80">Total balance</p>
-            <p className="mt-1 text-3xl font-bold tabular-nums">
-              {hidden ? "••••••" : formatMoney(netWorth, currency)}
+            <p className="dashboard-total-label">Total balance</p>
+            <p className="dashboard-total-amount">
+              {hidden ? "Rs ••••" : formatMoney(netWorth, currency)}
             </p>
-            <p className="mt-1 text-xs opacity-75">
+            <p className="dashboard-account-count">
               {accounts.length} account{accounts.length === 1 ? "" : "s"}
             </p>
           </div>
@@ -98,21 +126,22 @@ export default function DashboardPage() {
             type="button"
             onClick={toggle}
             aria-label={hidden ? "Show balances" : "Hide balances"}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/15 transition hover:bg-white/25 active:scale-95"
+            aria-pressed={hidden}
+            className="dashboard-visibility flex shrink-0 items-center justify-center text-white transition-transform active:scale-[.97]"
           >
             {hidden ? <EyeOffIcon className="h-5 w-5" /> : <EyeIcon className="h-5 w-5" />}
           </button>
         </div>
-        <div className="mt-4 grid grid-cols-2 gap-3 text-sm">
-          <div className="rounded-xl bg-white/15 px-3 py-2">
+        <div className="dashboard-balance-chips">
+          <div className="dashboard-balance-chip">
             <p className="opacity-80">Spent this month</p>
-            <p className="font-semibold tabular-nums">
+            <p>
               {hidden ? "••••" : formatMoney(totals.month.total, currency)}
             </p>
           </div>
-          <div className="rounded-xl bg-white/15 px-3 py-2">
+          <div className="dashboard-balance-chip">
             <p className="opacity-80">Today</p>
-            <p className="font-semibold tabular-nums">
+            <p>
               {hidden ? "••••" : formatMoney(totals.today.total, currency)}
             </p>
           </div>
@@ -120,11 +149,11 @@ export default function DashboardPage() {
       </Card>
 
       {/* Accounts */}
-      <div>
-        <SectionTitle
+      <div className="dashboard-accounts">
+        <SectionLabel
           title="Accounts"
           action={
-            <Link href="/accounts" className="text-xs font-semibold text-brand">
+            <Link href="/accounts" className="text-[11px] font-extrabold tracking-[1px] text-brand">
               Manage
             </Link>
           }
@@ -138,97 +167,65 @@ export default function DashboardPage() {
             to track cash, wallet, savings and cards.
           </Card>
         ) : (
-          <div className="space-y-2">
-            <Card className="divide-y divide-border p-0">
-              {accounts.map((account) => (
-                <Link
-                  key={account.id}
-                  href="/accounts"
-                  className="flex items-center gap-3 px-4 py-3 transition hover:bg-surface-muted"
-                >
-                  <span
-                    className="flex h-9 w-9 items-center justify-center rounded-xl text-lg"
-                    style={{ background: `${account.color}22` }}
-                  >
-                    {account.icon}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-sm font-medium">
-                    {account.name}
-                  </span>
-                  <span className="font-semibold tabular-nums">
-                    {hidden ? "••••" : formatMoney(balanceById.get(account.id) ?? 0, currency)}
-                  </span>
-                </Link>
-              ))}
-            </Card>
+          <div className="dashboard-account-grid">
+            {accounts.map((account) => (
+              <Link
+                key={account.id}
+                href="/accounts"
+                className="dashboard-account-tile transition-transform active:scale-[.97]"
+              >
+                <IconTile color="var(--clay-mint-tile)" className="!text-[var(--clay-wallet-icon)]">
+                  <Illustration name={account.icon} size={22} />
+                </IconTile>
+                <span className="dashboard-account-tile-name">
+                  {account.name}
+                </span>
+              </Link>
+            ))}
           </div>
         )}
       </div>
 
-      {/* Balance summary */}
-      <div className="grid grid-cols-3 gap-3">
-        <button
-          type="button"
-          onClick={() =>
-            setSettlePreset({
-              direction: "iOwe",
-              amount: balances.youOwe > 0 ? balances.youOwe : undefined,
-            } as any)
-          }
-          className="cursor-pointer rounded-2xl border border-border bg-surface p-3 text-center shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition hover:scale-[1.01] hover:bg-surface-muted active:scale-[0.99]"
+      {/* Balance summary: only You owe & Owed to you (separate pages) */}
+      <div className="dashboard-trio">
+        <Link
+          href="/you-owe"
+          className="dashboard-trio-card transition-transform active:scale-[.97]"
         >
-          <p className="text-xs text-foreground/50">You owe</p>
-          <p className="mt-1 text-base font-bold text-negative tabular-nums">
+          <p>You owe</p>
+          <p className="mt-1 text-negative">
             {hidden ? "••••" : formatMoney(balances.youOwe, currency)}
           </p>
-          {balances.youOwe > 0 && <p className="mt-1 text-[10px] text-foreground/40">Tap to record a settlement</p>}
-        </button>
-        <button
-          type="button"
-          onClick={() =>
-            setSettlePreset({
-              direction: "theyOwe",
-              amount: balances.youAreOwed > 0 ? balances.youAreOwed : undefined,
-            } as any)
-          }
-          className="cursor-pointer rounded-2xl border border-border bg-surface p-3 text-center shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition hover:scale-[1.01] hover:bg-surface-muted active:scale-[0.99]"
+        </Link>
+        <Link
+          href="/owed-to-you"
+          className="dashboard-trio-card transition-transform active:scale-[.97]"
         >
-          <p className="text-xs text-foreground/50">Owed to you</p>
-          <p className="mt-1 text-base font-bold text-positive tabular-nums">
+          <p>Owed to you</p>
+          <p className="mt-1 text-positive">
             {hidden ? "••••" : formatMoney(balances.youAreOwed, currency)}
           </p>
-          {balances.youAreOwed > 0 && <p className="mt-1 text-[10px] text-foreground/40">Tap to record a settlement</p>}
-        </button>
-        <Card className="p-3 text-center">
-          <p className="text-xs text-foreground/50">Net</p>
-          {hidden ? (
-            <p className="mt-1 text-base font-bold tabular-nums">••••</p>
-          ) : (
-            <MoneyText
-              amount={balances.net}
-              signed
-              currency={currency}
-              className="mt-1 block text-base font-bold"
-            />
-          )}
-        </Card>
+        </Link>
       </div>
 
-      {/* Quick actions */}
-      <div className="grid grid-cols-3 gap-3">
-        <QuickAction href="/expenses/new" icon={<PlusIcon className="h-5 w-5" />} label="Expense" />
+      {/* Quick actions: only Expense & Group expense */}
+      <div className="dashboard-actions">
         <QuickAction
-          href="/expenses/new?kind=shared"
-          icon={<UsersIcon className="h-5 w-5" />}
+          onClick={() => openAddExpense({ kind: "personal" })}
+          icon={<Illustration name="bills" size={26} />}
+          label="Expense"
+        />
+        <QuickAction
+          onClick={() => openAddExpense({ kind: "shared" })}
+          icon={<Illustration name="group" size={26} />}
           label="Group expense"
         />
-        <QuickAction href="/groups/new" icon={<GroupIcon className="h-5 w-5" />} label="New group" />
       </div>
 
       {/* Spending by category */}
       {breakdown.length > 0 && (
-        <Card>
-          <SectionTitle
+        <Card className="dashboard-category-card">
+          <SectionLabel
             title="This month by category"
             action={
               <Link href="/reports" className="text-xs font-semibold text-brand">
@@ -236,15 +233,15 @@ export default function DashboardPage() {
               </Link>
             }
           />
-          <CategoryChart data={breakdown} />
+          <DonutChart data={breakdown} />
         </Card>
       )}
 
       {/* Who owes whom */}
       {balances.byPerson.length > 0 && (
         <div>
-          <SectionTitle title="Balances" />
-          <Card className="divide-y divide-border p-0">
+          <SectionLabel title="Balances" />
+          <Card className="gap-2 p-0">
             {balances.byPerson.slice(0, 6).map((b) => (
               <button
                 type="button"
@@ -276,8 +273,8 @@ export default function DashboardPage() {
       )}
 
       {/* Recent expenses */}
-      <div>
-        <SectionTitle
+      <div className="dashboard-recent">
+        <SectionLabel
           title="Recent"
           action={
             <Link href="/expenses" className="text-xs font-semibold text-brand">
@@ -287,16 +284,17 @@ export default function DashboardPage() {
         />
         {recent.length === 0 ? (
           <EmptyState
-            icon="🧾"
+            icon={<Illustration name="bills" size={40} />}
             title="No expenses yet"
             description="Tap + to record your first expense — it takes seconds."
             action={
-              <Link
-                href="/expenses/new"
-                className="inline-flex h-11 items-center rounded-2xl bg-brand px-5 text-sm font-semibold text-brand-foreground"
+              <button
+                type="button"
+                onClick={() => openAddExpense({ kind: "personal" })}
+                className="inline-flex h-11 items-center rounded-[20px] bg-brand px-5 text-sm font-semibold text-brand-foreground"
               >
-                Add expense
-              </Link>
+                Add your first expense
+              </button>
             }
           />
         ) : (
@@ -318,23 +316,23 @@ export default function DashboardPage() {
 }
 
 function QuickAction({
-  href,
+  onClick,
   icon,
   label,
 }: {
-  href: string;
+  onClick: () => void;
   icon: React.ReactNode;
   label: string;
 }) {
   return (
-    <Link
-      href={href}
-      className="flex flex-col items-center gap-2 rounded-2xl border border-border bg-surface px-2 py-4 text-center transition hover:bg-surface-muted active:scale-[0.98]"
+    <button
+      type="button"
+      onClick={onClick}
+      className="dashboard-action transition-transform active:scale-[.97]"
     >
-      <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-brand/10 text-brand">
-        {icon}
-      </span>
-      <span className="text-xs font-medium text-foreground/70">{label}</span>
-    </Link>
+      <IconTile color={label === "Expense" ? "var(--clay-lavender)" : label === "Group expense" ? "var(--clay-pink-tile)" : "var(--clay-mint-tile)"}>{icon}</IconTile>
+      <span>{label}</span>
+    </button>
   );
 }
+

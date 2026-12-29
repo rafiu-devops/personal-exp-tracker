@@ -26,6 +26,7 @@ export interface Account {
   type: AccountType;
   /** Balance the account started with, before any tracked activity. */
   openingBalance: number;
+  /** Semantic illustration key. Legacy emoji values are still supported. */
   icon: string;
   color: string;
   archived: boolean;
@@ -70,6 +71,7 @@ export interface UserProfile {
 export interface Category {
   id: string;
   name: string;
+  /** Semantic illustration key. Legacy emoji values are still supported. */
   icon: string;
   color: string;
   isDefault: boolean;
@@ -170,4 +172,42 @@ export interface PersonBalance {
   personId: string;
   /** Positive: this person owes the current user. Negative: the user owes them. */
   net: number;
+}
+
+/** Direction of a credit relative to the current user. */
+export type CreditType = "given" | "received";
+
+/** "given" = I lent money (they owe me), "received" = I borrowed (I owe them). */
+export type CreditStatus = "outstanding" | "settled" | "partially-settled";
+
+export interface Credit {
+  id: string;
+  /** The other person involved (never SELF_ID). */
+  personId: string;
+  type: CreditType;
+  amount: number;
+  /** ISO date string (yyyy-MM-DD). */
+  date: string;
+  note?: string;
+  /** Account the money moved through (when the user is a party). */
+  accountId?: string;
+  status: CreditStatus;
+  /** Amount already settled back toward this credit. */
+  settledAmount: number;
+  settledAt?: number;
+  createdAt: number;
+}
+
+/** User-to-user notification sent by email communication ID. */
+export interface AppNotification {
+  id: string;
+  fromUid: string;
+  fromEmail: string;
+  fromName: string;
+  toUid: string;
+  toEmail: string;
+  title?: string;
+  message: string;
+  read: boolean;
+  createdAt: number;
 }

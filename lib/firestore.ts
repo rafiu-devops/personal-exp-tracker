@@ -21,6 +21,7 @@ export type CollectionName =
   | "groups"
   | "expenses"
   | "settlements"
+  | "credits"
   | "accounts"
   | "incomes"
   | "transfers"

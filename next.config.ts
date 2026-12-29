@@ -11,6 +11,7 @@ const nextConfig: NextConfig = {
   },
   experimental: {
     useOffline: true,
+    agentUpgrade: "security",
   },
   async headers() {
     return [

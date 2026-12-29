@@ -1,32 +1,72 @@
-"use client";
+﻿"use client";
 
-import Link from "next/link";
 import type { ReactNode } from "react";
+import { usePathname } from "next/navigation";
+import { cn } from "@/lib/cn";
+import { Fab } from "@/components/clay";
 import { BottomNav } from "./bottom-nav";
-import { SidebarProvider } from "./sidebar";
-import { OfflineBanner } from "@/components/pwa/offline-banner";
+import { LeftRail } from "./rail";
+import { DesktopSidebar, SidebarProvider } from "./sidebar";
+import { PageTransition } from "./page-transition";
 import { OfflinePrefetcher } from "@/components/pwa/offline-prefetcher";
-import { PlusIcon } from "@/components/icons";
+import {
+  AddExpenseProvider,
+  useAddExpenseSheet,
+} from "@/components/expenses/add-expense-sheet";
+
+function ShellInner({ children }: { children: ReactNode }) {
+  const pathname = usePathname();
+  const { openAddExpense } = useAddExpenseSheet();
+  const hideFloatingNav = pathname === "/balances";
+  const hideFab =
+    hideFloatingNav ||
+    pathname.includes("/detail") ||
+    pathname.includes("/new") ||
+    pathname.includes("/edit");
+
+  return (
+    <div className="flex min-h-dvh flex-col relative">
+      <OfflinePrefetcher />
+
+      {/* Desktop: persistent sidebar */}
+      <div className="hidden lg:block">
+        <DesktopSidebar />
+      </div>
+
+      <main
+        className={cn(
+          "flex-1 min-h-0 px-4 pb-28 pt-3 sm:pl-[88px] sm:pr-4 sm:pb-4 sm:pt-3 lg:pl-[264px] lg:px-6 lg:py-4"
+        )}
+      >
+        <PageTransition>{children}</PageTransition>
+      </main>
+
+      {/* Mobile: floating bottom pill nav + FAB */}
+      <div className="sm:hidden">
+        {!hideFloatingNav && <BottomNav />}
+        {!hideFab && <Fab onClick={() => openAddExpense({ kind: "personal" })} />}
+      </div>
+
+      {/* Tablet: left rail + FAB */}
+      <div className="hidden sm:block lg:hidden">
+        {!hideFloatingNav && <LeftRail />}
+        {!hideFab && (
+          <Fab
+            className="!bottom-4"
+            onClick={() => openAddExpense({ kind: "personal" })}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
 
 export function AppShell({ children }: { children: ReactNode }) {
   return (
     <SidebarProvider>
-      <div className="flex min-h-dvh flex-col">
-        <OfflinePrefetcher />
-        <OfflineBanner />
-        <main className="mx-auto w-full max-w-3xl flex-1 px-4 pb-28 pt-3">{children}</main>
-
-        <Link
-          href="/expenses/new"
-          aria-label="Add expense"
-          className="fixed bottom-24 right-4 z-40 flex h-14 w-14 items-center justify-center rounded-2xl bg-brand text-brand-foreground shadow-lg shadow-brand/30 transition active:scale-95"
-          style={{ right: "max(1rem, calc(50% - 24rem))" }}
-        >
-          <PlusIcon className="h-7 w-7" />
-        </Link>
-
-        <BottomNav />
-      </div>
+      <AddExpenseProvider>
+        <ShellInner>{children}</ShellInner>
+      </AddExpenseProvider>
     </SidebarProvider>
   );
 }

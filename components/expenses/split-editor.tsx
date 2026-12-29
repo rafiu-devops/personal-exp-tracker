@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { Avatar, Chip, Input, SegmentedControl } from "@/components/ui";
 import { formatMoney } from "@/lib/format";
@@ -162,7 +162,7 @@ export function SplitEditor({
       {participantIds.length > 0 && (
         <div
           className={cn(
-            "rounded-2xl p-3 text-sm",
+            "rounded-[20px] p-3 text-sm",
             validation.valid ? "bg-positive/10" : "bg-negative/10"
           )}
         >
@@ -190,3 +190,4 @@ export function SplitEditor({
     </div>
   );
 }
+

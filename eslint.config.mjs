@@ -20,6 +20,21 @@ const eslintConfig = defineConfig([
       // (localStorage, matchMedia, Firebase auth, syncing forms from props).
       // This React Compiler heuristic flags those legitimate patterns.
       "react-hooks/set-state-in-effect": "off",
+
+      // Enforce the clay primitive layer: third-party UI component libraries
+      // are not allowed; screens must use the clay primitives from
+      // @/components/clay (re-exported via @/components/ui for now).
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            { name: "@radix-ui/*", message: "Use clay primitives from @/components/clay instead of third-party UI component libraries." },
+            { name: "@mui/*", message: "Use clay primitives from @/components/clay instead of third-party UI component libraries." },
+            { name: "@headlessui/*", message: "Use clay primitives from @/components/clay instead of third-party UI component libraries." },
+            { name: "@shadcn/ui", message: "Use clay primitives from @/components/clay instead of third-party UI component libraries." },
+          ],
+        },
+      ],
     },
   },
 ]);

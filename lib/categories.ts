@@ -1,25 +1,23 @@
 import type { Category } from "./types";
 
+/**
+ * Default categories. `icon` stores a semantic illustration key rather than an
+ * emoji so the artwork is identical on every platform.
+ */
 export const DEFAULT_CATEGORIES: Array<
   Pick<Category, "name" | "icon" | "color" | "isDefault">
 > = [
-  { name: "Food", icon: "🍔", color: "#f97316", isDefault: true },
-  { name: "Groceries", icon: "🛒", color: "#22c55e", isDefault: true },
-  { name: "Transport", icon: "🚕", color: "#3b82f6", isDefault: true },
-  { name: "Shopping", icon: "🛍️", color: "#ec4899", isDefault: true },
-  { name: "Bills", icon: "🧾", color: "#6366f1", isDefault: true },
-  { name: "Rent", icon: "🏠", color: "#8b5cf6", isDefault: true },
-  { name: "Health", icon: "💊", color: "#ef4444", isDefault: true },
-  { name: "Entertainment", icon: "🎬", color: "#f59e0b", isDefault: true },
-  { name: "Education", icon: "📚", color: "#14b8a6", isDefault: true },
-  { name: "Travel", icon: "✈️", color: "#0ea5e9", isDefault: true },
-  { name: "Other", icon: "📦", color: "#64748b", isDefault: true },
-];
-
-export const CATEGORY_ICON_CHOICES = [
-  "🍔", "🛒", "🚕", "🛍️", "🧾", "🏠", "💊", "🎬", "📚", "✈️",
-  "📦", "☕", "🍕", "⛽", "🚌", "💡", "📱", "🎁", "💼", "🏋️",
-  "🐶", "👕", "🎮", "✂️", "💄", "🧾", "💳", "🎓", "🧹", "❤️",
+  { name: "Food", icon: "food", color: "#f97316", isDefault: true },
+  { name: "Groceries", icon: "groceries", color: "#22c55e", isDefault: true },
+  { name: "Transport", icon: "transport", color: "#3b82f6", isDefault: true },
+  { name: "Shopping", icon: "shopping", color: "#ec4899", isDefault: true },
+  { name: "Bills", icon: "bills", color: "#6366f1", isDefault: true },
+  { name: "Rent", icon: "rent", color: "#8b5cf6", isDefault: true },
+  { name: "Health", icon: "health", color: "#ef4444", isDefault: true },
+  { name: "Entertainment", icon: "entertainment", color: "#f59e0b", isDefault: true },
+  { name: "Education", icon: "education", color: "#14b8a6", isDefault: true },
+  { name: "Travel", icon: "travel", color: "#0ea5e9", isDefault: true },
+  { name: "Other", icon: "other", color: "#64748b", isDefault: true },
 ];
 
 export const CATEGORY_COLOR_CHOICES = [

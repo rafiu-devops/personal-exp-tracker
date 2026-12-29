@@ -1,8 +1,8 @@
 /* Expenza PWA service worker
- * Caches the app shell and static assets so the app opens offline.
- * Live data is handled by Firestore's own offline persistence.
+ * Caches the app shell and static assets so every route opens offline.
+ * Live data & mutations are handled by local cache + Firestore offline sync.
  */
-const VERSION = "expenza-v9";
+const VERSION = "expenza-v12";
 const SHELL_CACHE = `${VERSION}-shell`;
 const ASSET_CACHE = `${VERSION}-assets`;
 const OFFLINE_URL = "/offline";
@@ -21,6 +21,12 @@ const PRECACHE = [
   "/groups/detail",
   "/people",
   "/accounts",
+  "/balances",
+  "/credits",
+  "/credits/new",
+  "/owed-to-you",
+  "/you-owe",
+  "/notifications",
   "/reports",
   "/settings",
   "/offline",
@@ -36,7 +42,15 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     (async () => {
       const cache = await caches.open(SHELL_CACHE);
-      await cache.addAll(PRECACHE).catch(() => undefined);
+      // Cache each URL individually so one failing request never aborts the rest.
+      await Promise.allSettled(
+        PRECACHE.map(async (url) => {
+          const response = await fetch(url, { cache: "no-cache" });
+          if (response && response.ok) {
+            await cache.put(url, response);
+          }
+        })
+      );
       self.skipWaiting();
     })()
   );
@@ -77,21 +91,26 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin || isBypassed(url)) return;
 
-  // Navigations: network first, fall back to exact cache, then app shell, then offline page.
+  // Navigations: network first, fall back to exact cache, ignoreSearch cache,
+  // app shell, then offline page.
   if (request.mode === "navigate") {
     event.respondWith(
       (async () => {
         try {
           const fresh = await fetch(request);
-          const cache = await caches.open(SHELL_CACHE);
-          cache.put(request, fresh.clone());
+          if (fresh && fresh.ok) {
+            const cache = await caches.open(SHELL_CACHE);
+            cache.put(request, fresh.clone());
+          }
           return fresh;
         } catch {
-          const cached = await caches.match(request, { ignoreSearch: true });
-          if (cached) return cached;
-          const appShell = await caches.match("/");
-          if (appShell) return appShell;
-          return await caches.match(OFFLINE_URL);
+          const cached =
+            (await caches.match(request)) ||
+            (await caches.match(request, { ignoreSearch: true })) ||
+            (await caches.match("/dashboard")) ||
+            (await caches.match("/")) ||
+            (await caches.match(OFFLINE_URL));
+          return cached || Response.error();
         }
       })()
     );
@@ -111,7 +130,7 @@ self.addEventListener("fetch", (event) => {
         }
         return fresh;
       } catch {
-        return cached || Response.error();
+        return Response.error();
       }
     })()
   );

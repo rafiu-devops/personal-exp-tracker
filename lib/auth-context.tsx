@@ -28,19 +28,16 @@ import { friendlyError } from "./errors";
 import type { UserProfile } from "./types";
 import {
   clearOfflineSession,
-  findOfflineAccount,
+  flushPendingOps,
   getOfflineSession,
+  purgeLegacyPendingSync,
   saveOfflineAccount,
-  seedOfflineUserData,
   setOfflineSession,
-  setPendingSync,
-  syncPendingOfflineAccount,
-  type OfflineSession,
 } from "./offline-storage";
 
 const PROFILE_CACHE_PREFIX = "mm.profile.";
 
-/** Locally cached profile so the app can render offline before Firestore loads. */
+/** Locally cached profile so the app can render instantly before Firestore loads. */
 function readCachedProfile(uid: string): UserProfile | null {
   if (typeof localStorage === "undefined") return null;
   try {
@@ -99,23 +96,18 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<AuthUser | null>(() => {
-    return getOfflineSession();
-  });
-  const [profile, setProfile] = useState<UserProfile | null>(() => {
-    const session = getOfflineSession();
-    return session ? readCachedProfile(session.uid) : null;
-  });
+  // Always start empty so SSR and initial client hydration match 100%.
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadedProfile, setLoadedProfile] = useState(false);
   const configured = isFirebaseConfigured();
 
-  // Loading a profile is best-effort and must never block the app shell, so it
-  // runs independently of the auth state (and never awaits Firestore offline).
+  // Loading a profile is best-effort and must never block the app shell.
   const loadProfile = useCallback(async (nextUser: User) => {
-    // Offline with a cached profile: keep showing it instead of letting a
-    // network fallback overwrite it with a bare-bones profile.
-    if (!isOnline() && readCachedProfile(nextUser.uid)) {
+    const cached = readCachedProfile(nextUser.uid);
+    if (!isOnline() && cached) {
+      setProfile(cached);
       setLoadedProfile(true);
       return;
     }
@@ -125,304 +117,170 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       writeCachedProfile(p);
     } catch (error) {
       console.error("Failed to load profile", error);
-      setProfile((prev) => prev ?? profileFromUser(nextUser));
+      setProfile((prev) => prev ?? cached ?? profileFromUser(nextUser));
     } finally {
       setLoadedProfile(true);
     }
   }, []);
 
-  // Listen to connectivity changes to auto-sync pending offline registrations/logins
   useEffect(() => {
-    const runSync = async () => {
-      if (!isOnline()) return;
-      await syncPendingOfflineAccount();
-    };
+    // Clean up any legacy plaintext password queue from older app versions.
+    purgeLegacyPendingSync();
 
-    runSync();
-    window.addEventListener("online", runSync);
-    return () => window.removeEventListener("online", runSync);
-  }, []);
+    // Hydrate cached session immediately so the app feels instant offline & online.
+    const cachedSession = getOfflineSession();
+    if (cachedSession) {
+      setUser(cachedSession);
+      const cachedProfile = readCachedProfile(cachedSession.uid);
+      if (cachedProfile) setProfile(cachedProfile);
+      setLoadedProfile(Boolean(cachedProfile));
+      setLoading(false);
+    }
 
-    useEffect(() => {
-      // If we have an active offline session, initialize immediately
-      const existingOffline = getOfflineSession();
-      if (existingOffline) {
-        setUser(existingOffline);
-        const cached = readCachedProfile(existingOffline.uid);
-        if (cached) setProfile(cached);
-        setLoadedProfile(true);
-        setLoading(false);
-      }
+    if (!configured) {
+      setLoading(false);
+      return;
+    }
 
-      if (!configured || (!isOnline() && !existingOffline)) {
-        setUser(null);
-        setProfile(null);
-        setLoadedProfile(false);
-        setLoading(false);
-        return;
-      }
+    const auth = getFirebaseAuth();
 
-      const auth = getFirebaseAuth();
-
-      // Check for result from redirect sign-in (fallback for mobile/popups)
+    // Check for result from redirect sign-in (fallback for mobile/popups)
+    if (isOnline()) {
       void getRedirectResult(auth)
         .then((result) => {
           if (result?.user) {
-            clearOfflineSession();
-            void ensureUserProfile(result.user);
+            void loadProfile(result.user);
           }
         })
         .catch((err) => {
           console.error("Redirect sign-in error:", err);
         });
+    }
 
-      const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
-        if (nextUser) {
-          clearOfflineSession();
-          setUser(nextUser);
-          const cached = readCachedProfile(nextUser.uid);
-          if (cached) setProfile(cached);
-          void loadProfile(nextUser);
-        } else {
-          // If not logged into Firebase, preserve offline session if one is active
-          const offlineSession = getOfflineSession();
-          if (offlineSession) {
-            setUser(offlineSession);
-            const cached = readCachedProfile(offlineSession.uid);
+    // ALWAYS subscribe to Firebase Auth — even offline — because Firebase Auth
+    // persists the signed-in user in IndexedDB. Previously we bailed out when
+    // !isOnline(), which logged real users out whenever they refreshed offline.
+    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+      if (nextUser) {
+        setUser(nextUser);
+        setOfflineSession({
+          uid: nextUser.uid,
+          email: nextUser.email ?? "",
+          displayName: nextUser.displayName ?? nextUser.email?.split("@")[0] ?? "You",
+          photoURL: nextUser.photoURL ?? null,
+        });
+        saveOfflineAccount({
+          uid: nextUser.uid,
+          email: nextUser.email ?? "",
+          name: nextUser.displayName ?? nextUser.email?.split("@")[0] ?? "You",
+          createdAt: Date.now(),
+        });
+        const cached = readCachedProfile(nextUser.uid);
+        if (cached) setProfile(cached);
+        void loadProfile(nextUser);
+        if (isOnline()) {
+          void flushPendingOps(nextUser.uid);
+        }
+      } else {
+        // When offline, keep a previously hydrated cached session so a cold
+        // offline boot doesn't kick the user out to /login before Auth warms up.
+        if (!isOnline()) {
+          const fallback = getOfflineSession();
+          if (fallback) {
+            setUser(fallback);
+            const cached = readCachedProfile(fallback.uid);
             if (cached) setProfile(cached);
-          } else {
-            setUser(null);
-            setProfile(null);
-            setLoadedProfile(false);
+            setLoadedProfile(Boolean(cached));
+            setLoading(false);
+            return;
           }
         }
-        setLoading(false);
-      });
-      return () => unsubscribe();
-    }, [configured, loadProfile]);
+        clearOfflineSession();
+        setUser(null);
+        setProfile(null);
+        setLoadedProfile(false);
+      }
+      setLoading(false);
+    });
+
+    return () => unsubscribe();
+  }, [configured, loadProfile]);
 
   const signIn = useCallback(async (email: string, password: string) => {
     const normalizedEmail = email.trim().toLowerCase();
 
-    // 1. If currently offline, log in locally via saved accounts or create an offline session
     if (!isOnline()) {
-      const existing = findOfflineAccount(normalizedEmail);
-      if (existing) {
-        if (existing.password && existing.password !== password) {
-          throw new Error("Incorrect password for saved offline account.");
-        }
-        const offlineSession: OfflineSession = {
-          uid: existing.uid,
-          email: existing.email,
-          displayName: existing.name,
-          photoURL: null,
-          isOffline: true,
-        };
-        setOfflineSession(offlineSession);
-        setUser(offlineSession);
-        const cached = readCachedProfile(existing.uid);
-        if (cached) {
-          setProfile(cached);
-        } else {
-          const p: UserProfile = {
-            uid: existing.uid,
-            name: existing.name,
-            email: existing.email,
-            currency: "PKR",
-            createdAt: existing.createdAt,
-            updatedAt: Date.now(),
-          };
-          setProfile(p);
-          writeCachedProfile(p);
-        }
-        setLoadedProfile(true);
-        return;
-      }
-
-      // Offline login with previously unsaved credentials on this browser:
-      // Create local account + queue sync when connection arrives
-      const offlineUid = `offline_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      const name = normalizedEmail.split("@")[0] || "You";
-      saveOfflineAccount({
-        uid: offlineUid,
-        email: normalizedEmail,
-        name,
-        password,
-        createdAt: Date.now(),
-      });
-      setPendingSync({
-        type: "login",
-        email: normalizedEmail,
-        password,
-        offlineUid,
-        createdAt: Date.now(),
-      });
-      seedOfflineUserData(offlineUid);
-      const offlineSession: OfflineSession = {
-        uid: offlineUid,
-        email: normalizedEmail,
-        displayName: name,
-        photoURL: null,
-        isOffline: true,
-      };
-      setOfflineSession(offlineSession);
-      setUser(offlineSession);
-      const initialProfile: UserProfile = {
-        uid: offlineUid,
-        name,
-        email: normalizedEmail,
-        currency: "PKR",
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-      };
-      setProfile(initialProfile);
-      writeCachedProfile(initialProfile);
-      setLoadedProfile(true);
-      return;
-    }
-
-    // 2. Online: sign in with Firebase
-    try {
-      const cred = await signInWithEmailAndPassword(
-        getFirebaseAuth(),
-        normalizedEmail,
-        password
+      throw new Error(
+        "Connect to the internet once to sign in. Once signed in, the app works fully offline."
       );
-      clearOfflineSession();
-      // Cache credentials locally so user can log in when offline next time
-      saveOfflineAccount({
-        uid: cred.user.uid,
-        email: normalizedEmail,
-        name: cred.user.displayName || normalizedEmail.split("@")[0] || "You",
-        password,
-        createdAt: Date.now(),
-      });
-    } catch (error: unknown) {
-      const code =
-        typeof error === "object" && error !== null && "code" in error
-          ? String((error as { code: unknown }).code)
-          : "";
-
-      // Fallback if network drops during request
-      if (code === "auth/network-request-failed" || !isOnline()) {
-        const existing = findOfflineAccount(normalizedEmail);
-        if (existing) {
-          if (existing.password && existing.password !== password) {
-            throw new Error("Incorrect password for saved offline account.");
-          }
-          const offlineSession: OfflineSession = {
-            uid: existing.uid,
-            email: existing.email,
-            displayName: existing.name,
-            photoURL: null,
-            isOffline: true,
-          };
-          setOfflineSession(offlineSession);
-          setUser(offlineSession);
-          const cached = readCachedProfile(existing.uid);
-          if (cached) setProfile(cached);
-          setLoadedProfile(true);
-          return;
-        }
-      }
-      throw error;
     }
+
+    const cred = await signInWithEmailAndPassword(
+      getFirebaseAuth(),
+      normalizedEmail,
+      password
+    );
+
+    const displayName = cred.user.displayName || normalizedEmail.split("@")[0] || "You";
+    saveOfflineAccount({
+      uid: cred.user.uid,
+      email: normalizedEmail,
+      name: displayName,
+      createdAt: Date.now(),
+    });
+    setOfflineSession({
+      uid: cred.user.uid,
+      email: normalizedEmail,
+      displayName,
+      photoURL: cred.user.photoURL ?? null,
+    });
   }, []);
 
-  const signUp = useCallback(
-    async (name: string, email: string, password: string) => {
-      const normalizedEmail = email.trim().toLowerCase();
-      const trimmedName = name.trim() || normalizedEmail.split("@")[0] || "You";
+  const signUp = useCallback(async (name: string, email: string, password: string) => {
+    const normalizedEmail = email.trim().toLowerCase();
+    const trimmedName = name.trim() || normalizedEmail.split("@")[0] || "You";
 
-      const createOfflineUser = () => {
-        const offlineUid = `offline_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-        saveOfflineAccount({
-          uid: offlineUid,
-          email: normalizedEmail,
-          name: trimmedName,
-          password,
-          createdAt: Date.now(),
-        });
-        setPendingSync({
-          type: "signup",
-          email: normalizedEmail,
-          name: trimmedName,
-          password,
-          offlineUid,
-          createdAt: Date.now(),
-        });
-        seedOfflineUserData(offlineUid);
-        const offlineSession: OfflineSession = {
-          uid: offlineUid,
-          email: normalizedEmail,
-          displayName: trimmedName,
-          photoURL: null,
-          isOffline: true,
-        };
-        setOfflineSession(offlineSession);
-        setUser(offlineSession);
-        const initialProfile: UserProfile = {
-          uid: offlineUid,
-          name: trimmedName,
-          email: normalizedEmail,
-          currency: "PKR",
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        };
-        setProfile(initialProfile);
-        writeCachedProfile(initialProfile);
-        setLoadedProfile(true);
-      };
+    if (!isOnline()) {
+      throw new Error(
+        "Connect to the internet to create your account. Once signed in, the app works fully offline."
+      );
+    }
 
-      if (!isOnline()) {
-        createOfflineUser();
-        return;
-      }
-
-      try {
-        const cred = await createUserWithEmailAndPassword(
-          getFirebaseAuth(),
-          normalizedEmail,
-          password
-        );
-        if (trimmedName) {
-          await updateProfile(cred.user, { displayName: trimmedName });
-        }
-        await ensureUserProfile(cred.user);
-        saveOfflineAccount({
-          uid: cred.user.uid,
-          email: normalizedEmail,
-          name: trimmedName,
-          password,
-          createdAt: Date.now(),
-        });
-        clearOfflineSession();
-      } catch (error: unknown) {
-        const code =
-          typeof error === "object" && error !== null && "code" in error
-            ? String((error as { code: unknown }).code)
-            : "";
-        if (code === "auth/network-request-failed" || !isOnline()) {
-          createOfflineUser();
-          return;
-        }
-        throw error;
-      }
-    },
-    []
-  );
+    const cred = await createUserWithEmailAndPassword(
+      getFirebaseAuth(),
+      normalizedEmail,
+      password
+    );
+    if (trimmedName) {
+      await updateProfile(cred.user, { displayName: trimmedName });
+    }
+    const p = await ensureUserProfile(cred.user);
+    setProfile(p);
+    writeCachedProfile(p);
+    saveOfflineAccount({
+      uid: cred.user.uid,
+      email: normalizedEmail,
+      name: trimmedName,
+      createdAt: Date.now(),
+    });
+    setOfflineSession({
+      uid: cred.user.uid,
+      email: normalizedEmail,
+      displayName: trimmedName,
+      photoURL: cred.user.photoURL ?? null,
+    });
+  }, []);
 
   const signInWithGoogle = useCallback(async () => {
     if (!isOnline()) {
       throw new Error(
-        "Continue with Google requires an active internet connection. Please connect to the internet or sign in with email."
+        "Continue with Google requires an active internet connection."
       );
     }
     const auth = getFirebaseAuth();
     const provider = getGoogleAuthProvider();
     try {
       await signInWithPopup(auth, provider);
-      clearOfflineSession();
     } catch (error: unknown) {
       const code =
         typeof error === "object" && error !== null && "code" in error
@@ -472,6 +330,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async (patch: Partial<Pick<UserProfile, "name" | "currency" | "photoURL">>) => {
       const uid = user?.uid;
       if (!uid) throw new Error("Not signed in");
+
+      // Update local state + cache immediately for instant feedback.
+      setProfile((prev) => {
+        const updated = prev ? { ...prev, ...patch, updatedAt: Date.now() } : prev;
+        if (updated) writeCachedProfile(updated);
+        return updated;
+      });
+
+      const cachedSession = getOfflineSession();
+      if (cachedSession && cachedSession.uid === uid) {
+        setOfflineSession({
+          ...cachedSession,
+          ...(patch.name ? { displayName: patch.name } : {}),
+          ...(patch.photoURL !== undefined ? { photoURL: patch.photoURL || null } : {}),
+        });
+      }
+
       const next: Record<string, unknown> = { ...patch, updatedAt: Date.now() };
       if (patch.photoURL === "") {
         next.photoURL = deleteField();
@@ -488,15 +363,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             });
           }
         } catch (err) {
-          console.warn("Online profile update failed, updating locally", err);
+          console.warn("Online profile update failed, keeping local change", err);
         }
       }
-
-      setProfile((prev) => {
-        const updated = prev ? { ...prev, ...patch, updatedAt: Date.now() } : prev;
-        if (updated) writeCachedProfile(updated);
-        return updated;
-      });
     },
     [user]
   );
@@ -505,7 +374,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (profile) writeCachedProfile(profile);
   }, [profile]);
 
-  const isOfflineUser = Boolean(user && (user.uid.startsWith("offline_") || ("isOffline" in user && user.isOffline)));
+  const isOfflineUser = Boolean(
+    user && (user.uid.startsWith("offline_") || ("isOffline" in user && user.isOffline))
+  );
 
   const value = useMemo<AuthContextValue>(
     () => ({

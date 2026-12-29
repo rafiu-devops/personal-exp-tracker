@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { Suspense } from "react";
 import { useSearchParams } from "next/navigation";
@@ -15,7 +15,7 @@ function NewExpenseInner() {
 
 export default function NewExpensePage() {
   return (
-    <div className="space-y-4">
+    <div className="expense-edit-page space-y-4">
       <PageHeader title="Add expense" subtitle="Takes less than 30 seconds" back />
       <Suspense
         fallback={
@@ -29,3 +29,4 @@ export default function NewExpensePage() {
     </div>
   );
 }
+

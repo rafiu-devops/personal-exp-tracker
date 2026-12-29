@@ -1,37 +1,23 @@
 "use client";
 
-import {
-  createUserWithEmailAndPassword,
-  signInWithEmailAndPassword,
-  updateProfile,
-} from "firebase/auth";
-import { doc, setDoc, writeBatch } from "firebase/firestore";
-import { getDb, getFirebaseAuth, isFirebaseConfigured } from "./firebase";
+import { deleteDoc, doc, setDoc, updateDoc } from "firebase/firestore";
+import { getDb, isFirebaseConfigured } from "./firebase";
 import { DEFAULT_CATEGORIES } from "./categories";
 import { DEFAULT_ACCOUNTS } from "./accounts";
 import { stripUndefined } from "./firestore";
 import { isOnline } from "./online";
-import type { Account, Category, UserProfile } from "./types";
+import type { Account, Category } from "./types";
 
 const OFFLINE_ACCOUNTS_KEY = "mm.offline_accounts";
 const OFFLINE_SESSION_KEY = "mm.offline_session";
-const PENDING_SYNC_KEY = "mm.pending_sync";
+const PENDING_OPS_PREFIX = "mm.pending_ops.";
 const OFFLINE_DATA_PREFIX = "mm.data.";
 
+/** Non-secret cached account metadata (never stores passwords). */
 export interface OfflineAccount {
   uid: string;
   email: string;
   name: string;
-  password: string;
-  createdAt: number;
-}
-
-export interface PendingSync {
-  type: "signup" | "login";
-  email: string;
-  name?: string;
-  password: string;
-  offlineUid: string;
   createdAt: number;
 }
 
@@ -40,16 +26,37 @@ export interface OfflineSession {
   email: string;
   displayName: string;
   photoURL?: string | null;
-  isOffline: true;
+  isOffline?: boolean;
 }
 
-/* ---------------------------------------------------- Offline Accounts List */
+export type PendingOpKind = "set" | "update" | "delete";
+
+export interface PendingOp {
+  opId: string;
+  collection: string;
+  docId: string;
+  kind: PendingOpKind;
+  payload?: Record<string, unknown>;
+  timestamp: number;
+}
+
+/* ---------------------------------------------------- Cached Account Meta */
 
 export function getOfflineAccounts(): OfflineAccount[] {
   if (typeof localStorage === "undefined") return [];
   try {
     const raw = localStorage.getItem(OFFLINE_ACCOUNTS_KEY);
-    return raw ? (JSON.parse(raw) as OfflineAccount[]) : [];
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as Array<Partial<OfflineAccount> & { password?: string }>;
+    // Strip any legacy plaintext password fields left over from older versions.
+    return parsed
+      .filter((a) => typeof a.uid === "string" && typeof a.email === "string")
+      .map((a) => ({
+        uid: a.uid!,
+        email: a.email!,
+        name: a.name ?? a.email!.split("@")[0] ?? "You",
+        createdAt: a.createdAt ?? Date.now(),
+      }));
   } catch {
     return [];
   }
@@ -61,10 +68,15 @@ export function saveOfflineAccount(account: OfflineAccount): void {
     const existing = getOfflineAccounts().filter(
       (a) => a.email.toLowerCase() !== account.email.toLowerCase()
     );
-    existing.push(account);
+    existing.push({
+      uid: account.uid,
+      email: account.email,
+      name: account.name,
+      createdAt: account.createdAt,
+    });
     localStorage.setItem(OFFLINE_ACCOUNTS_KEY, JSON.stringify(existing));
   } catch (err) {
-    console.error("Failed to save offline account", err);
+    console.error("Failed to save offline account metadata", err);
   }
 }
 
@@ -102,26 +114,13 @@ export function clearOfflineSession(): void {
   setOfflineSession(null);
 }
 
-/* ------------------------------------------------------------- Pending Sync */
-
-export function getPendingSync(): PendingSync | null {
-  if (typeof localStorage === "undefined") return null;
-  try {
-    const raw = localStorage.getItem(PENDING_SYNC_KEY);
-    return raw ? (JSON.parse(raw) as PendingSync) : null;
-  } catch {
-    return null;
-  }
-}
-
-export function setPendingSync(sync: PendingSync | null): void {
+/**
+ * Clean up legacy plaintext pending signup/login queue if present from older builds.
+ */
+export function purgeLegacyPendingSync(): void {
   if (typeof localStorage === "undefined") return;
   try {
-    if (sync) {
-      localStorage.setItem(PENDING_SYNC_KEY, JSON.stringify(sync));
-    } else {
-      localStorage.removeItem(PENDING_SYNC_KEY);
-    }
+    localStorage.removeItem("mm.pending_sync");
   } catch {
     // Ignore.
   }
@@ -183,6 +182,7 @@ export function clearOfflineUserData(uid: string): void {
     "accounts",
     "expenses",
     "settlements",
+    "credits",
     "incomes",
     "transfers",
     "groups",
@@ -195,115 +195,181 @@ export function clearOfflineUserData(uid: string): void {
       // Ignore.
     }
   }
+  clearPendingOps(uid);
 }
 
-/* -------------------------------------------------------------- Auto Sync */
+/* ----------------------------------------------------- Durable Pending Ops */
 
-let isSyncing = false;
+export function getPendingOps(uid: string): PendingOp[] {
+  if (typeof localStorage === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(`${PENDING_OPS_PREFIX}${uid}`);
+    return raw ? (JSON.parse(raw) as PendingOp[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePendingOps(uid: string, ops: PendingOp[]): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    if (ops.length === 0) {
+      localStorage.removeItem(`${PENDING_OPS_PREFIX}${uid}`);
+    } else {
+      localStorage.setItem(`${PENDING_OPS_PREFIX}${uid}`, JSON.stringify(ops));
+    }
+  } catch (err) {
+    console.error("Failed to save pending ops", err);
+  }
+}
+
+export function clearPendingOps(uid: string): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.removeItem(`${PENDING_OPS_PREFIX}${uid}`);
+  } catch {
+    // Ignore.
+  }
+}
 
 /**
- * Checks for any pending signup or login queued while offline and automatically
- * pushes it to Firebase Auth and Firestore once connected.
+ * Queue a Firestore mutation for reliable background sync.
+ * Coalesces repeated mutations targeting the same (collection, docId) so the
+ * queue stays compact and in-order.
  */
-export async function syncPendingOfflineAccount(
-  onSuccess?: (message: string) => void
-): Promise<boolean> {
-  if (isSyncing || !isOnline() || !isFirebaseConfigured()) return false;
-  const pending = getPendingSync();
-  if (!pending) return false;
+export function enqueuePendingOp(
+  uid: string,
+  op: Omit<PendingOp, "opId" | "timestamp">
+): PendingOp {
+  const entry: PendingOp = {
+    ...op,
+    opId: `op_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    timestamp: Date.now(),
+  };
 
-  isSyncing = true;
+  const current = getPendingOps(uid);
+  const existingIdx = current.findIndex(
+    (item) => item.collection === op.collection && item.docId === op.docId
+  );
+
+  if (existingIdx === -1) {
+    current.push(entry);
+    savePendingOps(uid, current);
+    return entry;
+  }
+
+  const prev = current[existingIdx];
+
+  if (op.kind === "delete") {
+    // Delete overrides any prior set/update for this doc.
+    current[existingIdx] = entry;
+  } else if (op.kind === "update" && (prev.kind === "set" || prev.kind === "update")) {
+    // Merge patch into previous set/update so nothing is lost.
+    current[existingIdx] = {
+      ...prev,
+      opId: entry.opId,
+      payload: { ...(prev.payload ?? {}), ...(op.payload ?? {}) },
+      timestamp: entry.timestamp,
+    };
+  } else {
+    // "set" replaces prior op completely.
+    current[existingIdx] = entry;
+  }
+
+  savePendingOps(uid, current);
+  return current[existingIdx];
+}
+
+export function removePendingOp(uid: string, opId: string): void {
+  const current = getPendingOps(uid);
+  const next = current.filter((op) => op.opId !== opId);
+  if (next.length !== current.length) {
+    savePendingOps(uid, next);
+  }
+}
+
+/**
+ * Apply any un-synced local pending ops on top of an incoming Firestore
+ * snapshot so local offline edits are NEVER reverted by a snapshot before
+ * they finish syncing to the server.
+ */
+export function applyPendingOps<T extends { id: string }>(
+  snapshotItems: T[],
+  ops: PendingOp[],
+  collectionName: string
+): T[] {
+  const relevant = ops.filter((op) => op.collection === collectionName);
+  if (relevant.length === 0) return snapshotItems;
+
+  const map = new Map<string, T>();
+  for (const item of snapshotItems) {
+    map.set(item.id, item);
+  }
+
+  for (const op of relevant) {
+    if (op.kind === "delete") {
+      map.delete(op.docId);
+    } else if (op.kind === "set" && op.payload) {
+      map.set(op.docId, { ...(op.payload as T), id: op.docId });
+    } else if (op.kind === "update" && op.payload) {
+      const existing = map.get(op.docId);
+      if (existing) {
+        map.set(op.docId, { ...existing, ...(op.payload as Partial<T>), id: op.docId });
+      }
+    }
+  }
+
+  return [...map.values()];
+}
+
+const activeFlushes = new Set<string>();
+
+/**
+ * Silently flush all queued mutations for a signed-in Firebase user.
+ * Safe to call repeatedly; concurrent calls for the same UID are skipped.
+ */
+export async function flushPendingOps(uid: string): Promise<number> {
+  if (!uid || uid.startsWith("offline_")) return 0;
+  if (!isOnline() || !isFirebaseConfigured()) return 0;
+  if (activeFlushes.has(uid)) return 0;
+
+  const ops = getPendingOps(uid);
+  if (ops.length === 0) return 0;
+
+  activeFlushes.add(uid);
+  let flushed = 0;
   try {
-    const auth = getFirebaseAuth();
     const db = getDb();
-    let firebaseUser;
-
-    if (pending.type === "signup") {
+    for (const op of ops) {
+      if (!isOnline()) break;
+      const ref = doc(db, "users", uid, op.collection, op.docId);
       try {
-        const cred = await createUserWithEmailAndPassword(auth, pending.email, pending.password);
-        firebaseUser = cred.user;
-        if (pending.name) {
-          await updateProfile(firebaseUser, { displayName: pending.name });
+        if (op.kind === "delete") {
+          await deleteDoc(ref);
+        } else if (op.kind === "update") {
+          await updateDoc(ref, stripUndefined(op.payload ?? {}));
+        } else {
+          await setDoc(ref, stripUndefined(op.payload ?? {}), { merge: true });
         }
-      } catch (err: unknown) {
+        removePendingOp(uid, op.opId);
+        flushed += 1;
+      } catch (err) {
         const code =
           typeof err === "object" && err !== null && "code" in err
             ? String((err as { code: unknown }).code)
             : "";
-        // If account was already created online previously, sign in instead!
-        if (code === "auth/email-already-in-use") {
-          const cred = await signInWithEmailAndPassword(auth, pending.email, pending.password);
-          firebaseUser = cred.user;
-        } else {
-          console.warn("Offline sync deferred: auth error", err);
-          return false;
+        // If updating a doc that no longer exists on server, drop the dead op.
+        if (op.kind === "update" && code === "not-found") {
+          removePendingOp(uid, op.opId);
+          continue;
         }
-      }
-    } else {
-      // Pending login
-      try {
-        const cred = await signInWithEmailAndPassword(auth, pending.email, pending.password);
-        firebaseUser = cred.user;
-      } catch (err) {
-        console.warn("Offline sync deferred: login error", err);
-        return false;
+        // Keep the op queued so it retries on the next online event.
+        console.warn("Pending op sync deferred:", op.collection, op.docId, err);
+        break;
       }
     }
-
-    if (!firebaseUser) return false;
-
-    // Migrate all offline data to the new online Firestore user doc
-    const newUid = firebaseUser.uid;
-    const oldUid = pending.offlineUid;
-
-    const userRef = doc(db, "users", newUid);
-    const now = Date.now();
-    const profileData: UserProfile = {
-      uid: newUid,
-      name: firebaseUser.displayName ?? pending.name ?? pending.email.split("@")[0] ?? "You",
-      email: firebaseUser.email ?? pending.email,
-      currency: "PKR",
-      createdAt: now,
-      updatedAt: now,
-    };
-    await setDoc(userRef, stripUndefined(profileData), { merge: true });
-
-    // Migrate subcollections
-    const collectionsToMigrate = [
-      "categories",
-      "accounts",
-      "expenses",
-      "settlements",
-      "incomes",
-      "transfers",
-      "groups",
-      "people",
-    ];
-
-    for (const collName of collectionsToMigrate) {
-      const offlineItems = getOfflineCollection<Record<string, unknown>>(oldUid, collName);
-      if (offlineItems.length > 0) {
-        const batch = writeBatch(db);
-        for (const item of offlineItems) {
-          const id = (item.id as string) || doc(db, "temp").id;
-          const docRef = doc(db, "users", newUid, collName, id);
-          batch.set(docRef, stripUndefined(item), { merge: true });
-        }
-        await batch.commit();
-      }
-    }
-
-    // Clean up offline queue
-    setPendingSync(null);
-    clearOfflineSession();
-    clearOfflineUserData(oldUid);
-
-    onSuccess?.("Online now! Your offline account and data have been synced to the cloud.");
-    return true;
-  } catch (error) {
-    console.error("Error syncing offline data", error);
-    return false;
   } finally {
-    isSyncing = false;
+    activeFlushes.delete(uid);
   }
+  return flushed;
 }

@@ -22,6 +22,19 @@ export function formatSignedMoney(amount: number, currency = "PKR"): string {
   return `${sign}${formatMoney(Math.abs(amount), currency)}`;
 }
 
+/**
+ * Parse an ISO date string (yyyy-MM-dd) as a LOCAL calendar date so negative
+ * UTC offsets never shift the day or month backwards.
+ */
+function parseDateValue(date: string | Date): Date {
+  if (date instanceof Date) return date;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date.trim());
+  if (match) {
+    return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  }
+  return new Date(date);
+}
+
 export function toISODate(date: Date): string {
   const y = date.getFullYear();
   const m = `${date.getMonth() + 1}`.padStart(2, "0");
@@ -34,7 +47,7 @@ export function todayISO(): string {
 }
 
 export function monthKey(date: string | Date): string {
-  const d = typeof date === "string" ? new Date(date) : date;
+  const d = parseDateValue(date);
   return `${d.getFullYear()}-${`${d.getMonth() + 1}`.padStart(2, "0")}`;
 }
 
@@ -51,7 +64,7 @@ export function endOfMonthISO(date = new Date()): string {
 }
 
 export function formatDate(iso: string): string {
-  const date = new Date(iso);
+  const date = parseDateValue(iso);
   if (Number.isNaN(date.getTime())) return iso;
   return date.toLocaleDateString("en-GB", {
     day: "numeric",
@@ -61,7 +74,7 @@ export function formatDate(iso: string): string {
 }
 
 export function formatDayLabel(iso: string): string {
-  const date = new Date(iso);
+  const date = parseDateValue(iso);
   if (Number.isNaN(date.getTime())) return iso;
   const today = toISODate(new Date());
   const yesterday = toISODate(new Date(Date.now() - 86400000));

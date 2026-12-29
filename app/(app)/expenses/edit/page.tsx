@@ -1,10 +1,11 @@
-"use client";
+﻿"use client";
 
 import Link from "next/link";
 import { Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { PageHeader } from "@/components/layout/page-header";
 import { ExpenseForm } from "@/components/expenses/expense-form";
+import { Illustration } from "@/components/illustrations";
 import { EmptyState, Spinner } from "@/components/ui";
 import { useData } from "@/lib/data-context";
 
@@ -15,7 +16,7 @@ function EditExpenseInner() {
   const expense = expenses.find((e) => e.id === id);
 
   return (
-    <div className="space-y-4">
+    <div className="expense-edit-page space-y-4">
       <PageHeader title="Edit expense" back={`/expenses/detail?id=${id}`} />
       {expense ? (
         <ExpenseForm initial={expense} />
@@ -27,7 +28,7 @@ function EditExpenseInner() {
             </div>
           ) : (
             <EmptyState
-              icon="🤔"
+              icon={<Illustration name="not-found" size={40} />}
               title="Expense not found"
               action={
                 <Link href="/expenses" className="font-semibold text-brand">
@@ -55,3 +56,4 @@ export default function EditExpensePage() {
     </Suspense>
   );
 }
+

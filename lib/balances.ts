@@ -1,4 +1,10 @@
-import { SELF_ID, type Expense, type PersonBalance, type Settlement } from "./types";
+import {
+  SELF_ID,
+  type Credit,
+  type Expense,
+  type PersonBalance,
+  type Settlement,
+} from "./types";
 
 export interface BalanceSummary {
   /** Total others owe the current user. */
@@ -21,7 +27,8 @@ export type Ledger = Map<string, number>;
 export function computeSelfLedger(
   expenses: Expense[],
   settlements: Settlement[],
-  filter?: { groupId?: string }
+  filter?: { groupId?: string },
+  credits: Credit[] = []
 ): Ledger {
   const ledger: Ledger = new Map();
 
@@ -65,6 +72,19 @@ export function computeSelfLedger(
     }
   }
 
+  // Personal credits (lent/borrowed) apply to the overall self ledger, not a single group.
+  if (!filter?.groupId) {
+    for (const credit of credits) {
+      const remaining = credit.amount - (credit.settledAmount ?? 0);
+      if (remaining <= 0) continue;
+      if (credit.type === "given") {
+        bump(credit.personId, remaining);
+      } else {
+        bump(credit.personId, -remaining);
+      }
+    }
+  }
+
   return ledger;
 }
 
@@ -87,9 +107,10 @@ export function summarizeLedger(ledger: Ledger): BalanceSummary {
 
 export function computeSelfBalances(
   expenses: Expense[],
-  settlements: Settlement[]
+  settlements: Settlement[],
+  credits: Credit[] = []
 ): BalanceSummary {
-  return summarizeLedger(computeSelfLedger(expenses, settlements));
+  return summarizeLedger(computeSelfLedger(expenses, settlements, undefined, credits));
 }
 
 export function computeGroupBalances(

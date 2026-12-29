@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import {
   createContext,
@@ -46,12 +46,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         {toasts.map((t) => (
           <div
             key={t.id}
-            className={cn(
-              "pointer-events-auto max-w-sm rounded-2xl px-4 py-2.5 text-sm font-medium text-white shadow-lg animate-slide-up",
-              t.tone === "success" && "bg-positive",
-              t.tone === "error" && "bg-negative",
-              t.tone === "info" && "bg-slate-800 dark:bg-slate-700"
-            )}
+            role="status"
+            aria-live="polite"
+            className={cn("clay-toast pointer-events-auto max-w-sm animate-slide-up", `clay-toast-${t.tone}`)}
           >
             {t.message}
           </div>
@@ -66,3 +63,4 @@ export function useToast(): ToastContextValue {
   if (!ctx) throw new Error("useToast must be used inside <ToastProvider>");
   return ctx;
 }
+

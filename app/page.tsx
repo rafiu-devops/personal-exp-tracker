@@ -1,34 +1,50 @@
-"use client";
+﻿"use client";
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { AnimatePresence } from "framer-motion";
 import { useAuth } from "@/lib/auth-context";
 import { ExpenzaSplashScreen } from "@/components/splash-screen";
+import { LoginScreen } from "@/components/login-screen";
 
 export default function Home() {
   const { user, loading } = useAuth();
   const router = useRouter();
-  const [animationFinished, setAnimationFinished] = useState(false);
+  const [showLogin, setShowLogin] = useState(false);
+  const [splashUser, setSplashUser] = useState<import("@/lib/auth-context").AuthUser | null>(null);
 
-  const handleSplashComplete = useCallback(() => {
-    setAnimationFinished(true);
-  }, []);
-
-  useEffect(() => {
-    if (animationFinished && !loading) {
-      router.replace(user ? "/dashboard" : "/login");
+  const handleSplashComplete = useCallback((nextUser: import("@/lib/auth-context").AuthUser | null) => {
+    setSplashUser(nextUser);
+    // Signed in: hand over to the app shell. Signed out: show LoginScreen
+    // in the same AnimatePresence tree so the shared brand elements travel.
+    if (nextUser) {
+      router.replace("/dashboard");
+    } else {
+      setShowLogin(true);
     }
-  }, [animationFinished, loading, user, router]);
+  }, [router]);
+
+  // If auth resolves while we're already showing the login screen and a user
+  // appears (e.g. offline session restored), go straight to the dashboard.
+  useEffect(() => {
+    if (!loading && user && showLogin) {
+      router.replace("/dashboard");
+    }
+  }, [loading, user, showLogin, router]);
 
   return (
-    <main
-      className="relative min-h-dvh"
-      style={{
-        background:
-          "radial-gradient(circle at 50% 35%, #818cf8 0%, #6366f1 45%, #4f46e5 100%)",
-      }}
-    >
-      <ExpenzaSplashScreen onComplete={handleSplashComplete} />
-    </main>
+    <AnimatePresence mode="wait">
+      {!showLogin ? (
+        <ExpenzaSplashScreen
+          key="splash"
+          authResolved={!loading}
+          user={user}
+          onComplete={handleSplashComplete}
+        />
+      ) : (
+        <LoginScreen key="login" onSignInComplete={() => router.replace("/dashboard")} />
+      )}
+    </AnimatePresence>
   );
 }
+

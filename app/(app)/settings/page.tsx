@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useEffect, useRef, useState } from "react";
 import { PageHeader } from "@/components/layout/page-header";
@@ -6,27 +6,21 @@ import {
   Avatar,
   Button,
   Card,
-  Chip,
   FormField,
   IconButton,
   Input,
   SectionTitle,
-  Sheet,
   Select,
+  Spinner,
 } from "@/components/ui";
-import { EditIcon, LogoutIcon, TrashIcon } from "@/components/icons";
-import { ThemeToggle } from "@/components/layout/theme-toggle";
+import { EditIcon, LogoutIcon } from "@/components/icons";
+import { ConfirmDialog } from "@/components/clay";
 import { InstallApp } from "@/components/pwa/install-app";
 import { useAuth } from "@/lib/auth-context";
-import { useData } from "@/lib/data-context";
 import { useToast } from "@/components/toast";
 import { friendlyError } from "@/lib/errors";
-import type { Category } from "@/lib/types";
 
 const CURRENCIES = ["PKR", "USD", "EUR", "GBP", "INR", "AED", "SAR"];
-
-const EMOJI_CHOICES = ["🍔", "🛒", "🚗", "🏠", "💡", "💊", "🎬", "🛍️", "✈️", "📚", "🎁", "📱", "☕", "🐾", "🏋️", "💰"];
-const COLOR_CHOICES = ["#6366f1", "#10b981", "#f59e0b", "#ef4444", "#0ea5e9", "#8b5cf6", "#ec4899", "#14b8a6", "#f97316", "#64748b"];
 
 /** Read an image file, centre-crop it to a square and shrink it to a small data URL. */
 async function resizeImageToSquare(file: File, size: number): Promise<string> {
@@ -46,22 +40,13 @@ async function resizeImageToSquare(file: File, size: number): Promise<string> {
 
 export default function SettingsPage() {
   const { profile, updateAccount, signOutUser } = useAuth();
-  const { categories, addCategory, updateCategory, deleteCategory } = useData();
   const { toast } = useToast();
 
   const [name, setName] = useState("");
   const [savingName, setSavingName] = useState(false);
   const [savingPhoto, setSavingPhoto] = useState(false);
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
-
-  const [catOpen, setCatOpen] = useState(false);
-  const [editingCat, setEditingCat] = useState<Category | null>(null);
-  const [catName, setCatName] = useState("");
-  const [catIcon, setCatIcon] = useState(EMOJI_CHOICES[0]);
-  const [catColor, setCatColor] = useState(COLOR_CHOICES[0]);
-  const [savingCat, setSavingCat] = useState(false);
-  const [confirmCat, setConfirmCat] = useState<Category | null>(null);
-  const [deletingCat, setDeletingCat] = useState(false);
 
   useEffect(() => {
     if (profile?.name) setName(profile.name);
@@ -123,66 +108,14 @@ export default function SettingsPage() {
     }
   };
 
-  const openNewCategory = () => {
-    setEditingCat(null);
-    setCatName("");
-    setCatIcon(EMOJI_CHOICES[0]);
-    setCatColor(COLOR_CHOICES[0]);
-    setCatOpen(true);
-  };
-
-  const openEditCategory = (category: Category) => {
-    setEditingCat(category);
-    setCatName(category.name);
-    setCatIcon(category.icon);
-    setCatColor(category.color);
-    setCatOpen(true);
-  };
-
-  const saveCategory = async () => {
-    if (!catName.trim()) {
-      toast("Enter a category name", "error");
-      return;
-    }
-    setSavingCat(true);
-    try {
-      if (editingCat) {
-        await updateCategory(editingCat.id, { name: catName.trim(), icon: catIcon, color: catColor });
-        toast("Category updated", "success");
-      } else {
-        await addCategory({ name: catName.trim(), icon: catIcon, color: catColor });
-        toast("Category added", "success");
-      }
-      setCatOpen(false);
-    } catch (error) {
-      toast(friendlyError(error), "error");
-    } finally {
-      setSavingCat(false);
-    }
-  };
-
-  const removeCategory = async () => {
-    if (!confirmCat) return;
-    setDeletingCat(true);
-    try {
-      await deleteCategory(confirmCat.id);
-      toast("Category deleted", "success");
-      setConfirmCat(null);
-    } catch {
-      toast("Could not delete the category", "error");
-    } finally {
-      setDeletingCat(false);
-    }
-  };
-
   return (
-    <div className="space-y-5">
+    <div className="settings-page space-y-5">
       <PageHeader
         title="Settings"
         actions={
           <IconButton
             label="Sign out"
-            onClick={() => signOutUser()}
+            onClick={() => setConfirmSignOut(true)}
             className="text-foreground/70 hover:bg-negative/10 hover:text-negative"
           >
             <LogoutIcon className="h-5 w-5" />
@@ -192,7 +125,7 @@ export default function SettingsPage() {
 
       <div>
         <SectionTitle title="Profile" />
-        <Card className="space-y-4">
+        <Card className="settings-profile-card space-y-4">
           <div className="flex items-center gap-4">
             <button
               type="button"
@@ -200,9 +133,13 @@ export default function SettingsPage() {
               className="relative shrink-0"
               aria-label="Change profile photo"
             >
-              <Avatar name={profile?.name ?? "You"} src={profile?.photoURL} size={64} />
-              <span className="absolute -bottom-1 -right-1 flex h-6 w-6 items-center justify-center rounded-full border-2 border-surface bg-brand text-[11px] text-brand-foreground">
-                {savingPhoto ? "…" : "✎"}
+              <Avatar name={profile?.name ?? "You"} src={profile?.photoURL} size={72} />
+              <span className="absolute -bottom-1 -right-1 flex h-6 w-6 items-center justify-center rounded-full border-0 border-0 bg-brand text-brand-foreground">
+                {savingPhoto ? (
+                  <Spinner className="h-3 w-3" />
+                ) : (
+                  <EditIcon className="h-3 w-3" />
+                )}
               </span>
             </button>
             <div className="min-w-0 flex-1">
@@ -252,58 +189,6 @@ export default function SettingsPage() {
       </div>
 
       <div>
-        <SectionTitle
-          title="Categories"
-          action={
-            <button type="button" onClick={openNewCategory} className="text-xs font-semibold text-brand">
-              Add
-            </button>
-          }
-        />
-        <Card className="divide-y divide-border p-0">
-          {categories.map((category) => (
-            <div key={category.id} className="flex items-center gap-3 px-4 py-2.5">
-              <span
-                className="flex h-9 w-9 items-center justify-center rounded-xl text-lg"
-                style={{ background: `${category.color}22` }}
-              >
-                {category.icon}
-              </span>
-              <span className="min-w-0 flex-1 truncate text-sm font-medium">{category.name}</span>
-              {category.isDefault && <span className="text-[10px] text-foreground/40">default</span>}
-              <button
-                type="button"
-                onClick={() => openEditCategory(category)}
-                className="flex h-8 w-8 items-center justify-center rounded-full text-foreground/60 hover:bg-surface-muted"
-                aria-label="Edit category"
-              >
-                <EditIcon className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmCat(category)}
-                className="flex h-8 w-8 items-center justify-center rounded-full text-negative hover:bg-negative/10"
-                aria-label="Delete category"
-              >
-                <TrashIcon className="h-4 w-4" />
-              </button>
-            </div>
-          ))}
-        </Card>
-      </div>
-
-      <div>
-        <SectionTitle title="Appearance" />
-        <Card className="flex items-center justify-between">
-          <div>
-            <p className="font-medium">Theme</p>
-            <p className="text-sm text-foreground/55">Switch between light and dark.</p>
-          </div>
-          <ThemeToggle />
-        </Card>
-      </div>
-
-      <div>
         <SectionTitle title="Install" />
         <InstallApp />
       </div>
@@ -312,80 +197,21 @@ export default function SettingsPage() {
         Expenza · v1.0 · Smart Expense Tracker
       </p>
 
-      {/* Category form */}
-      <Sheet
-        open={catOpen}
-        onClose={() => setCatOpen(false)}
-        title={editingCat ? "Edit category" : "New category"}
-        footer={
-          <Button fullWidth loading={savingCat} onClick={saveCategory}>
-            {editingCat ? "Save changes" : "Add category"}
-          </Button>
-        }
-      >
-        <div className="space-y-4">
-          <FormField label="Name">
-            <Input value={catName} onChange={(e) => setCatName(e.target.value)} maxLength={40} placeholder="e.g. Groceries" />
-          </FormField>
-          <div>
-            <p className="mb-1.5 text-sm font-medium text-foreground/70">Icon</p>
-            <div className="flex flex-wrap gap-2">
-              {EMOJI_CHOICES.map((emoji) => (
-                <Chip key={emoji} active={catIcon === emoji} onClick={() => setCatIcon(emoji)}>
-                  <span className="text-base">{emoji}</span>
-                </Chip>
-              ))}
-            </div>
-          </div>
-          <div>
-            <p className="mb-1.5 text-sm font-medium text-foreground/70">Colour</p>
-            <div className="flex flex-wrap gap-2">
-              {COLOR_CHOICES.map((color) => (
-                <button
-                  key={color}
-                  type="button"
-                  onClick={() => setCatColor(color)}
-                  className={
-                    "h-8 w-8 rounded-full transition " +
-                    (catColor === color ? "ring-2 ring-offset-2 ring-offset-surface ring-brand" : "")
-                  }
-                  style={{ background: color }}
-                  aria-label={`Colour ${color}`}
-                />
-              ))}
-            </div>
-          </div>
-          <div className="flex items-center gap-3 rounded-2xl bg-surface-muted p-3">
-            <span
-              className="flex h-10 w-10 items-center justify-center rounded-xl text-xl"
-              style={{ background: `${catColor}22` }}
-            >
-              {catIcon}
-            </span>
-            <span className="text-sm font-medium">{catName || "Preview"}</span>
-          </div>
-        </div>
-      </Sheet>
-
-      <Sheet
-        open={confirmCat !== null}
-        onClose={() => setConfirmCat(null)}
-        title="Delete category?"
-        footer={
-          <div className="flex gap-3">
-            <Button variant="secondary" fullWidth onClick={() => setConfirmCat(null)}>
-              Cancel
-            </Button>
-            <Button variant="danger" fullWidth loading={deletingCat} onClick={removeCategory}>
-              Delete
-            </Button>
-          </div>
-        }
+      <ConfirmDialog
+        open={confirmSignOut}
+        onClose={() => setConfirmSignOut(false)}
+        title="Sign out?"
+        confirmLabel="Sign out"
+        onConfirm={() => {
+          setConfirmSignOut(false);
+          void signOutUser();
+        }}
       >
         <p className="text-sm text-foreground/70">
-          Past expenses keep their category name. New expenses won&apos;t show this category.
+          Are you sure you want to sign out of Expenza?
         </p>
-      </Sheet>
+      </ConfirmDialog>
     </div>
   );
 }
+

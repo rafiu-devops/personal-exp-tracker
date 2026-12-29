@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import Link from "next/link";
 import { Suspense, useEffect, useMemo, useState } from "react";
@@ -19,8 +19,11 @@ import {
   Textarea,
 } from "@/components/ui";
 import { EditIcon, PlusIcon } from "@/components/icons";
+import { Illustration } from "@/components/illustrations";
 import { ExpenseItem } from "@/components/expenses/expense-item";
 import { SettlementSheet, type SettlementPreset } from "@/components/settlement/settlement-sheet";
+import { ConfirmDialog } from "@/components/clay";
+import { useAuth } from "@/lib/auth-context";
 import { useData } from "@/lib/data-context";
 import { useToast } from "@/components/toast";
 import { computeGroupBalances } from "@/lib/balances";
@@ -30,6 +33,8 @@ function GroupDetailInner() {
   const searchParams = useSearchParams();
   const id = searchParams.get("id") ?? "";
   const router = useRouter();
+  const { profile } = useAuth();
+  const currency = profile?.currency ?? "PKR";
   const {
     groups,
     expenses,
@@ -85,7 +90,10 @@ function GroupDetailInner() {
               <Spinner className="h-6 w-6 text-brand" />
             </div>
           ) : (
-            <EmptyState icon="🤔" title="Group not found" />
+            <EmptyState
+              icon={<Illustration name="not-found" size={40} />}
+              title="Group not found"
+            />
           )}
         </div>
       </div>
@@ -122,7 +130,7 @@ function GroupDetailInner() {
   };
 
   return (
-    <div className="space-y-5">
+    <div className="group-detail-page space-y-5">
       <PageHeader
         title={group.name}
         subtitle={group.description || `${groupExpenses.length} expenses`}
@@ -151,18 +159,18 @@ function GroupDetailInner() {
       <div className="grid grid-cols-3 gap-3">
         <Card className="p-3 text-center">
           <p className="text-xs text-foreground/50">Total</p>
-          <p className="mt-1 text-sm font-bold tabular-nums">{formatMoney(totalSpend)}</p>
+          <p className="mt-1 text-sm font-bold tabular-nums">{formatMoney(totalSpend, currency)}</p>
         </Card>
         <Card className="p-3 text-center">
           <p className="text-xs text-foreground/50">You owe</p>
           <p className="mt-1 text-sm font-bold text-negative tabular-nums">
-            {formatMoney(balance.youOwe)}
+            {formatMoney(balance.youOwe, currency)}
           </p>
         </Card>
         <Card className="p-3 text-center">
           <p className="text-xs text-foreground/50">Owed to you</p>
           <p className="mt-1 text-sm font-bold text-positive tabular-nums">
-            {formatMoney(balance.youAreOwed)}
+            {formatMoney(balance.youAreOwed, currency)}
           </p>
         </Card>
       </div>
@@ -189,7 +197,7 @@ function GroupDetailInner() {
       {balance.byPerson.length > 0 && (
         <div>
           <SectionTitle title="Group balances" />
-          <Card className="divide-y divide-border p-0">
+          <Card className="gap-2 p-0">
             {balance.byPerson.map((b) => (
               <div key={b.personId} className="flex items-center gap-3 px-4 py-3">
                 <Avatar name={resolveName(b.personId)} size={38} />
@@ -199,7 +207,7 @@ function GroupDetailInner() {
                     {b.net > 0 ? "owes you" : "you owe"}
                   </p>
                 </div>
-                <MoneyText amount={Math.abs(b.net)} className="font-semibold" />
+                <MoneyText amount={Math.abs(b.net)} currency={currency} className="font-semibold" />
                 <Button
                   size="sm"
                   variant="soft"
@@ -231,13 +239,13 @@ function GroupDetailInner() {
         </div>
         {groupExpenses.length === 0 ? (
           <EmptyState
-            icon="🧾"
+            icon={<Illustration name="bills" size={40} />}
             title="No group expenses"
             description="Add the first shared expense for this group."
             action={
               <Link
                 href={`/expenses/new?kind=shared&groupId=${group.id}`}
-                className="inline-flex h-11 items-center rounded-2xl bg-brand px-5 text-sm font-semibold text-brand-foreground"
+                className="inline-flex h-11 items-center rounded-[20px] bg-brand px-5 text-sm font-semibold text-brand-foreground"
               >
                 Add expense
               </Link>
@@ -255,17 +263,17 @@ function GroupDetailInner() {
       {groupSettlements.length > 0 && (
         <div>
           <SectionTitle title="Settlements" />
-          <Card className="divide-y divide-border p-0">
+          <Card className="gap-2 p-0">
             {groupSettlements.map((s) => (
               <div key={s.id} className="flex items-center gap-3 px-4 py-3 text-sm">
-                <span className="text-lg">✅</span>
+                <Illustration name="success" size={20} />
                 <div className="min-w-0 flex-1">
                   <p className="truncate">
                     {resolveName(s.fromPersonId)} paid {resolveName(s.toPersonId)}
                   </p>
                   <p className="text-xs text-foreground/50">{formatDate(s.date)}</p>
                 </div>
-                <MoneyText amount={s.amount} className="font-medium" />
+                <MoneyText amount={s.amount} currency={currency} className="font-medium" />
               </div>
             ))}
           </Card>
@@ -282,7 +290,15 @@ function GroupDetailInner() {
         <Button
           variant="secondary"
           size="sm"
-          onClick={() => updateGroup(group.id, { archived: !group.archived })}
+          onClick={async () => {
+            try {
+              const nextArchived = !group.archived;
+              await updateGroup(group.id, { archived: nextArchived });
+              toast(nextArchived ? "Group archived" : "Group restored", "success");
+            } catch {
+              toast("Could not update group", "error");
+            }
+          }}
         >
           {group.archived ? "Unarchive" : "Archive"}
         </Button>
@@ -337,26 +353,19 @@ function GroupDetailInner() {
         </div>
       </Sheet>
 
-      <Sheet
+      <ConfirmDialog
         open={confirmOpen}
         onClose={() => setConfirmOpen(false)}
         title="Delete group?"
-        footer={
-          <div className="flex gap-3">
-            <Button variant="secondary" fullWidth onClick={() => setConfirmOpen(false)}>
-              Cancel
-            </Button>
-            <Button variant="danger" fullWidth loading={deleting} onClick={remove}>
-              Delete
-            </Button>
-          </div>
-        }
+        confirmLabel="Delete group"
+        loading={deleting}
+        onConfirm={remove}
       >
         <p className="text-sm text-foreground/70">
           The group is removed. Its past expenses stay in your ledger so your totals
           remain accurate.
         </p>
-      </Sheet>
+      </ConfirmDialog>
 
       <SettlementSheet
         open={preset !== null}
@@ -381,3 +390,4 @@ export default function GroupDetailPage() {
     </Suspense>
   );
 }
+

@@ -9,24 +9,27 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import {
-  deleteDoc,
-  doc,
-  onSnapshot,
-  setDoc,
-  updateDoc,
-} from "firebase/firestore";
+import { onSnapshot } from "firebase/firestore";
 import { useAuth } from "./auth-context";
-import { getDb, isFirebaseConfigured } from "./firebase";
+import { isFirebaseConfigured } from "./firebase";
 import { stripUndefined, userCollection, withId } from "./firestore";
 import { isOnline } from "./online";
 import { accountTypeMeta } from "./accounts";
 import { computeShares } from "./split";
 import { SELF_ID } from "./types";
-import { getOfflineCollection, setOfflineCollection } from "./offline-storage";
+import {
+  applyPendingOps,
+  enqueuePendingOp,
+  flushPendingOps,
+  getOfflineCollection,
+  getPendingOps,
+  setOfflineCollection,
+  type PendingOpKind,
+} from "./offline-storage";
 import type {
   Account,
   Category,
+  Credit,
   Expense,
   ExpenseSplit,
   Group,
@@ -38,6 +41,7 @@ import type {
 import type {
   AccountValues,
   CategoryValues,
+  CreditValues,
   ExpenseFormValues,
   GroupValues,
   IncomeValues,
@@ -52,6 +56,7 @@ interface DataContextValue {
   groups: Group[];
   expenses: Expense[];
   settlements: Settlement[];
+  credits: Credit[];
   accounts: Account[];
   incomes: Income[];
   transfers: Transfer[];
@@ -75,6 +80,10 @@ interface DataContextValue {
   deleteExpense: (id: string) => Promise<void>;
   addSettlement: (values: SettlementValues) => Promise<string>;
   deleteSettlement: (id: string) => Promise<void>;
+  addCredit: (values: CreditValues) => Promise<string>;
+  updateCredit: (id: string, values: Partial<CreditValues>) => Promise<void>;
+  deleteCredit: (id: string) => Promise<void>;
+  settleCredit: (id: string, settledAmount: number) => Promise<void>;
   addAccount: (values: AccountValues) => Promise<string>;
   updateAccount: (id: string, values: Partial<AccountValues>) => Promise<void>;
   deleteAccount: (id: string) => Promise<void>;
@@ -92,15 +101,27 @@ function cleanOptional(value?: string): string | undefined {
 }
 
 /**
- * Firestore resolves write promises only once the backend acknowledges them,
- * which never happens while offline. The write is still applied to the local
- * cache immediately, so when offline we kick it off and resolve right away
- * instead of hanging the UI.
+ * Queue a mutation durably for background sync and attempt an immediate
+ * non-blocking flush when online. Because the UI has already updated React
+ * state + localStorage, every operation completes in 0ms offline and online.
  */
-function runWrite(write: Promise<unknown>): Promise<void> {
-  if (isOnline()) return write.then(() => undefined);
-  write.catch((error) => console.error("Offline write queued for retry:", error));
-  return Promise.resolve();
+function persistOp(
+  uid: string,
+  collection: string,
+  docId: string,
+  kind: PendingOpKind,
+  payload?: Record<string, unknown>
+): void {
+  if (!uid || uid.startsWith("offline_") || !isFirebaseConfigured()) return;
+  enqueuePendingOp(uid, {
+    collection,
+    docId,
+    kind,
+    payload: payload ? stripUndefined(payload) : undefined,
+  });
+  if (isOnline()) {
+    void flushPendingOps(uid);
+  }
 }
 
 /** Build the persisted expense payload (with computed splits) from form values. */
@@ -165,12 +186,27 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const [groups, setGroups] = useState<Group[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [settlements, setSettlements] = useState<Settlement[]>([]);
+  const [credits, setCredits] = useState<Credit[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [incomes, setIncomes] = useState<Income[]>([]);
   const [transfers, setTransfers] = useState<Transfer[]>([]);
   const [pending, setPending] = useState(0);
+  const [hydratedUid, setHydratedUid] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const uid = user?.uid;
+
+  // Silently flush any queued offline writes whenever connectivity returns.
+  useEffect(() => {
+    if (!uid || uid.startsWith("offline_") || !isFirebaseConfigured()) return;
+    const sync = () => {
+      if (isOnline()) {
+        void flushPendingOps(uid);
+      }
+    };
+    sync();
+    window.addEventListener("online", sync);
+    return () => window.removeEventListener("online", sync);
+  }, [uid]);
 
   useEffect(() => {
     if (!uid) {
@@ -179,133 +215,107 @@ export function DataProvider({ children }: { children: ReactNode }) {
       setGroups([]);
       setExpenses([]);
       setSettlements([]);
+      setCredits([]);
       setAccounts([]);
       setIncomes([]);
       setTransfers([]);
+      setPending(0);
+      setHydratedUid(null);
+      setError(null);
       return;
     }
 
-    // Always immediately hydrate from local cache so the screen is interactive in 0ms!
-    const cachedCats = getOfflineCollection<Category>(uid, "categories");
-    if (cachedCats.length > 0) setCategories(cachedCats);
-    const cachedPeople = getOfflineCollection<Person>(uid, "people");
-    if (cachedPeople.length > 0) setPeople(cachedPeople);
-    const cachedGroups = getOfflineCollection<Group>(uid, "groups");
-    if (cachedGroups.length > 0) setGroups(cachedGroups);
-    const cachedExpenses = getOfflineCollection<Expense>(uid, "expenses");
-    if (cachedExpenses.length > 0) setExpenses(cachedExpenses);
-    const cachedSettlements = getOfflineCollection<Settlement>(uid, "settlements");
-    if (cachedSettlements.length > 0) setSettlements(cachedSettlements);
-    const cachedAccounts = getOfflineCollection<Account>(uid, "accounts");
-    if (cachedAccounts.length > 0) setAccounts(cachedAccounts);
-    const cachedIncomes = getOfflineCollection<Income>(uid, "incomes");
-    if (cachedIncomes.length > 0) setIncomes(cachedIncomes);
-    const cachedTransfers = getOfflineCollection<Transfer>(uid, "transfers");
-    if (cachedTransfers.length > 0) setTransfers(cachedTransfers);
+    // Hydrate immediately from device storage so every screen is interactive in 0ms.
+    const ops = getPendingOps(uid);
+    const loadLocal = <T extends { id: string }>(name: string) =>
+      applyPendingOps(getOfflineCollection<T>(uid, name), ops, name);
 
-    // If this is an offline user session or Firebase is not configured, we rely on local storage!
+    setCategories(loadLocal<Category>("categories"));
+    setPeople(loadLocal<Person>("people"));
+    setGroups(loadLocal<Group>("groups"));
+    setExpenses(loadLocal<Expense>("expenses"));
+    setSettlements(loadLocal<Settlement>("settlements"));
+    setCredits(loadLocal<Credit>("credits"));
+    setAccounts(loadLocal<Account>("accounts"));
+    setIncomes(loadLocal<Income>("incomes"));
+    setTransfers(loadLocal<Transfer>("transfers"));
+    setHydratedUid(uid);
+    setError(null);
+
     if (uid.startsWith("offline_") || !isFirebaseConfigured()) {
       setPending(0);
       return;
     }
 
-    setPending(8);
-    const handleError = (err: unknown) => {
-      console.error(err);
-      // Fallback to local collections on offline/network errors
-      setCategories(getOfflineCollection<Category>(uid, "categories"));
-      setPeople(getOfflineCollection<Person>(uid, "people"));
-      setGroups(getOfflineCollection<Group>(uid, "groups"));
-      setExpenses(getOfflineCollection<Expense>(uid, "expenses"));
-      setSettlements(getOfflineCollection<Settlement>(uid, "settlements"));
-      setAccounts(getOfflineCollection<Account>(uid, "accounts"));
-      setIncomes(getOfflineCollection<Income>(uid, "incomes"));
-      setTransfers(getOfflineCollection<Transfer>(uid, "transfers"));
-      setError("Could not load your data. Check your connection.");
-      setPending((p) => Math.max(0, p - 1));
-    };
+    // Don't block UI when offline — local cache is already live.
+    setPending(isOnline() ? 9 : 0);
+
     const done = () => setPending((p) => Math.max(0, p - 1));
+    const handleCollectionError = (collectionName: string) => (err: unknown) => {
+      console.error(`Snapshot error for ${collectionName}:`, err);
+      // Keep current in-memory state intact so unrelated collections are never clobbered.
+      if (isOnline()) {
+        setError("Could not sync some data right now.");
+      }
+      done();
+    };
+
+    const mergeAndStore = <T extends { id: string }>(
+      collectionName: string,
+      incoming: T[],
+      setter: (items: T[]) => void
+    ) => {
+      const merged = applyPendingOps(incoming, getPendingOps(uid), collectionName);
+      setter(merged);
+      setOfflineCollection(uid, collectionName, merged);
+      done();
+    };
 
     const subs = [
       onSnapshot(
         userCollection(uid, "categories"),
-        (snap) => {
-          const list = snap.docs.map((d) => withId<Category>(d));
-          setCategories(list);
-          setOfflineCollection(uid, "categories", list);
-          done();
-        },
-        handleError
+        (snap) => mergeAndStore("categories", snap.docs.map((d) => withId<Category>(d)), setCategories),
+        handleCollectionError("categories")
       ),
       onSnapshot(
         userCollection(uid, "people"),
-        (snap) => {
-          const list = snap.docs.map((d) => withId<Person>(d));
-          setPeople(list);
-          setOfflineCollection(uid, "people", list);
-          done();
-        },
-        handleError
+        (snap) => mergeAndStore("people", snap.docs.map((d) => withId<Person>(d)), setPeople),
+        handleCollectionError("people")
       ),
       onSnapshot(
         userCollection(uid, "groups"),
-        (snap) => {
-          const list = snap.docs.map((d) => withId<Group>(d));
-          setGroups(list);
-          setOfflineCollection(uid, "groups", list);
-          done();
-        },
-        handleError
+        (snap) => mergeAndStore("groups", snap.docs.map((d) => withId<Group>(d)), setGroups),
+        handleCollectionError("groups")
       ),
       onSnapshot(
         userCollection(uid, "expenses"),
-        (snap) => {
-          const list = snap.docs.map((d) => withId<Expense>(d));
-          setExpenses(list);
-          setOfflineCollection(uid, "expenses", list);
-          done();
-        },
-        handleError
+        (snap) => mergeAndStore("expenses", snap.docs.map((d) => withId<Expense>(d)), setExpenses),
+        handleCollectionError("expenses")
       ),
       onSnapshot(
         userCollection(uid, "settlements"),
-        (snap) => {
-          const list = snap.docs.map((d) => withId<Settlement>(d));
-          setSettlements(list);
-          setOfflineCollection(uid, "settlements", list);
-          done();
-        },
-        handleError
+        (snap) => mergeAndStore("settlements", snap.docs.map((d) => withId<Settlement>(d)), setSettlements),
+        handleCollectionError("settlements")
+      ),
+      onSnapshot(
+        userCollection(uid, "credits"),
+        (snap) => mergeAndStore("credits", snap.docs.map((d) => withId<Credit>(d)), setCredits),
+        handleCollectionError("credits")
       ),
       onSnapshot(
         userCollection(uid, "accounts"),
-        (snap) => {
-          const list = snap.docs.map((d) => withId<Account>(d));
-          setAccounts(list);
-          setOfflineCollection(uid, "accounts", list);
-          done();
-        },
-        handleError
+        (snap) => mergeAndStore("accounts", snap.docs.map((d) => withId<Account>(d)), setAccounts),
+        handleCollectionError("accounts")
       ),
       onSnapshot(
         userCollection(uid, "incomes"),
-        (snap) => {
-          const list = snap.docs.map((d) => withId<Income>(d));
-          setIncomes(list);
-          setOfflineCollection(uid, "incomes", list);
-          done();
-        },
-        handleError
+        (snap) => mergeAndStore("incomes", snap.docs.map((d) => withId<Income>(d)), setIncomes),
+        handleCollectionError("incomes")
       ),
       onSnapshot(
         userCollection(uid, "transfers"),
-        (snap) => {
-          const list = snap.docs.map((d) => withId<Transfer>(d));
-          setTransfers(list);
-          setOfflineCollection(uid, "transfers", list);
-          done();
-        },
-        handleError
+        (snap) => mergeAndStore("transfers", snap.docs.map((d) => withId<Transfer>(d)), setTransfers),
+        handleCollectionError("transfers")
       ),
     ];
 
@@ -335,10 +345,10 @@ export function DataProvider({ children }: { children: ReactNode }) {
     [accounts]
   );
 
-  const requireUid = () => {
+  const requireUid = useCallback(() => {
     if (!uid) throw new Error("You must be signed in");
     return uid;
-  };
+  }, [uid]);
 
   const addCategory = useCallback(async (values: CategoryValues) => {
     const u = requireUid();
@@ -350,16 +360,13 @@ export function DataProvider({ children }: { children: ReactNode }) {
       setOfflineCollection(u, "categories", next);
       return next;
     });
-
-    if (!u.startsWith("offline_")) {
-      const ref = doc(userCollection(u, "categories"), id);
-      void runWrite(
-        setDoc(ref, stripUndefined({ ...values, isDefault: false, createdAt: category.createdAt }))
-      );
-    }
+    persistOp(u, "categories", id, "set", {
+      ...values,
+      isDefault: false,
+      createdAt: category.createdAt,
+    });
     return id;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid]);
+  }, [requireUid]);
 
   const updateCategory = useCallback(async (id: string, values: Partial<CategoryValues>) => {
     const u = requireUid();
@@ -368,12 +375,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       setOfflineCollection(u, "categories", next);
       return next;
     });
-
-    if (!u.startsWith("offline_")) {
-      void runWrite(updateDoc(doc(getDb(), "users", u, "categories", id), stripUndefined(values)));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid]);
+    persistOp(u, "categories", id, "update", values as Record<string, unknown>);
+  }, [requireUid]);
 
   const deleteCategory = useCallback(async (id: string) => {
     const u = requireUid();
@@ -382,12 +385,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       setOfflineCollection(u, "categories", next);
       return next;
     });
-
-    if (!u.startsWith("offline_")) {
-      void runWrite(deleteDoc(doc(getDb(), "users", u, "categories", id)));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid]);
+    persistOp(u, "categories", id, "delete");
+  }, [requireUid]);
 
   const addPerson = useCallback(async (values: PersonValues) => {
     const u = requireUid();
@@ -405,48 +404,25 @@ export function DataProvider({ children }: { children: ReactNode }) {
       setOfflineCollection(u, "people", next);
       return next;
     });
-
-    if (!u.startsWith("offline_")) {
-      const ref = doc(userCollection(u, "people"), id);
-      void runWrite(setDoc(ref, stripUndefined(person)));
-    }
+    persistOp(u, "people", id, "set", person as unknown as Record<string, unknown>);
     return id;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid]);
+  }, [requireUid]);
 
   const updatePerson = useCallback(async (id: string, values: Partial<PersonValues>) => {
     const u = requireUid();
+    const patch = {
+      ...values,
+      ...(values.name !== undefined ? { name: values.name.trim() } : {}),
+      ...(values.phone !== undefined ? { phone: cleanOptional(values.phone) } : {}),
+      ...(values.email !== undefined ? { email: cleanOptional(values.email) } : {}),
+    };
     setPeople((prev) => {
-      const next = prev.map((p) =>
-        p.id === id
-          ? {
-              ...p,
-              ...values,
-              name: values.name?.trim() ?? p.name,
-              phone: cleanOptional(values.phone) ?? p.phone,
-              email: cleanOptional(values.email) ?? p.email,
-            }
-          : p
-      );
+      const next = prev.map((p) => (p.id === id ? { ...p, ...patch } : p));
       setOfflineCollection(u, "people", next);
       return next;
     });
-
-    if (!u.startsWith("offline_")) {
-      void runWrite(
-        updateDoc(
-          doc(getDb(), "users", u, "people", id),
-          stripUndefined({
-            ...values,
-            name: values.name?.trim(),
-            phone: cleanOptional(values.phone),
-            email: cleanOptional(values.email),
-          })
-        )
-      );
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid]);
+    persistOp(u, "people", id, "update", patch as Record<string, unknown>);
+  }, [requireUid]);
 
   const deletePerson = useCallback(async (id: string) => {
     const u = requireUid();
@@ -455,12 +431,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       setOfflineCollection(u, "people", next);
       return next;
     });
-
-    if (!u.startsWith("offline_")) {
-      void runWrite(deleteDoc(doc(getDb(), "users", u, "people", id)));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid]);
+    persistOp(u, "people", id, "delete");
+  }, [requireUid]);
 
   const addGroup = useCallback(async (values: GroupValues) => {
     const u = requireUid();
@@ -481,48 +453,27 @@ export function DataProvider({ children }: { children: ReactNode }) {
       setOfflineCollection(u, "groups", next);
       return next;
     });
-
-    if (!u.startsWith("offline_")) {
-      const ref = doc(userCollection(u, "groups"), id);
-      void runWrite(setDoc(ref, stripUndefined(group)));
-    }
+    persistOp(u, "groups", id, "set", group as unknown as Record<string, unknown>);
     return id;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid]);
+  }, [requireUid]);
 
   const updateGroup = useCallback(async (id: string, values: Partial<GroupValues>) => {
     const u = requireUid();
+    const patch = {
+      ...values,
+      ...(values.name !== undefined ? { name: values.name.trim() } : {}),
+      ...(values.description !== undefined
+        ? { description: cleanOptional(values.description) }
+        : {}),
+      updatedAt: Date.now(),
+    };
     setGroups((prev) => {
-      const next = prev.map((g) =>
-        g.id === id
-          ? {
-              ...g,
-              ...values,
-              name: values.name?.trim() ?? g.name,
-              description: cleanOptional(values.description) ?? g.description,
-              updatedAt: Date.now(),
-            }
-          : g
-      );
+      const next = prev.map((g) => (g.id === id ? { ...g, ...patch } : g));
       setOfflineCollection(u, "groups", next);
       return next;
     });
-
-    if (!u.startsWith("offline_")) {
-      void runWrite(
-        updateDoc(
-          doc(getDb(), "users", u, "groups", id),
-          stripUndefined({
-            ...values,
-            name: values.name?.trim(),
-            description: cleanOptional(values.description),
-            updatedAt: Date.now(),
-          })
-        )
-      );
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid]);
+    persistOp(u, "groups", id, "update", patch as Record<string, unknown>);
+  }, [requireUid]);
 
   const deleteGroup = useCallback(async (id: string) => {
     const u = requireUid();
@@ -531,12 +482,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       setOfflineCollection(u, "groups", next);
       return next;
     });
-
-    if (!u.startsWith("offline_")) {
-      void runWrite(deleteDoc(doc(getDb(), "users", u, "groups", id)));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid]);
+    persistOp(u, "groups", id, "delete");
+  }, [requireUid]);
 
   const addExpense = useCallback(async (values: ExpenseFormValues) => {
     const u = requireUid();
@@ -549,14 +496,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
       setOfflineCollection(u, "expenses", next);
       return next;
     });
-
-    if (!u.startsWith("offline_")) {
-      const ref = doc(userCollection(u, "expenses"), id);
-      void runWrite(setDoc(ref, stripUndefined({ ...payload, createdAt: expense.createdAt })));
-    }
+    persistOp(u, "expenses", id, "set", { ...payload, createdAt: expense.createdAt });
     return id;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid]);
+  }, [requireUid]);
 
   const updateExpense = useCallback(async (id: string, values: ExpenseFormValues) => {
     const u = requireUid();
@@ -566,16 +508,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       setOfflineCollection(u, "expenses", next);
       return next;
     });
-
-    if (!u.startsWith("offline_")) {
-      void runWrite(
-        setDoc(doc(getDb(), "users", u, "expenses", id), stripUndefined(payload), {
-          merge: true,
-        })
-      );
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid]);
+    persistOp(u, "expenses", id, "set", payload as unknown as Record<string, unknown>);
+  }, [requireUid]);
 
   const deleteExpense = useCallback(async (id: string) => {
     const u = requireUid();
@@ -584,12 +518,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       setOfflineCollection(u, "expenses", next);
       return next;
     });
-
-    if (!u.startsWith("offline_")) {
-      void runWrite(deleteDoc(doc(getDb(), "users", u, "expenses", id)));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid]);
+    persistOp(u, "expenses", id, "delete");
+  }, [requireUid]);
 
   const addSettlement = useCallback(async (values: SettlementValues) => {
     const u = requireUid();
@@ -611,14 +541,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
       setOfflineCollection(u, "settlements", next);
       return next;
     });
-
-    if (!u.startsWith("offline_")) {
-      const ref = doc(userCollection(u, "settlements"), id);
-      void runWrite(setDoc(ref, stripUndefined(settlement)));
-    }
+    persistOp(u, "settlements", id, "set", settlement as unknown as Record<string, unknown>);
     return id;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid]);
+  }, [requireUid]);
 
   const deleteSettlement = useCallback(async (id: string) => {
     const u = requireUid();
@@ -627,12 +552,83 @@ export function DataProvider({ children }: { children: ReactNode }) {
       setOfflineCollection(u, "settlements", next);
       return next;
     });
+    persistOp(u, "settlements", id, "delete");
+  }, [requireUid]);
 
-    if (!u.startsWith("offline_")) {
-      void runWrite(deleteDoc(doc(getDb(), "users", u, "settlements", id)));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid]);
+  const addCredit = useCallback(async (values: CreditValues) => {
+    const u = requireUid();
+    const id = `crd_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const credit: Credit = {
+      id,
+      personId: values.personId,
+      type: values.type,
+      amount: Math.round(values.amount),
+      date: values.date,
+      note: cleanOptional(values.note),
+      accountId: cleanOptional(values.accountId),
+      status: "outstanding",
+      settledAmount: 0,
+      createdAt: Date.now(),
+    };
+
+    setCredits((prev) => {
+      const next = [credit, ...prev];
+      setOfflineCollection(u, "credits", next);
+      return next;
+    });
+    persistOp(u, "credits", id, "set", credit as unknown as Record<string, unknown>);
+    return id;
+  }, [requireUid]);
+
+  const updateCredit = useCallback(async (id: string, values: Partial<CreditValues>) => {
+    const u = requireUid();
+    const patch = {
+      ...values,
+      ...(values.amount !== undefined ? { amount: Math.round(values.amount) } : {}),
+      ...(values.note !== undefined ? { note: cleanOptional(values.note) } : {}),
+      ...(values.accountId !== undefined ? { accountId: cleanOptional(values.accountId) } : {}),
+    };
+    setCredits((prev) => {
+      const next = prev.map((c) => (c.id === id ? { ...c, ...patch } : c));
+      setOfflineCollection(u, "credits", next);
+      return next;
+    });
+    persistOp(u, "credits", id, "update", patch as Record<string, unknown>);
+  }, [requireUid]);
+
+  const deleteCredit = useCallback(async (id: string) => {
+    const u = requireUid();
+    setCredits((prev) => {
+      const next = prev.filter((c) => c.id !== id);
+      setOfflineCollection(u, "credits", next);
+      return next;
+    });
+    persistOp(u, "credits", id, "delete");
+  }, [requireUid]);
+
+  const settleCredit = useCallback(
+    async (id: string, settledAmount: number) => {
+      const u = requireUid();
+      const settledAt = Date.now();
+      let patch: Record<string, unknown> | null = null;
+      setCredits((prev) => {
+        const next = prev.map((c) => {
+          if (c.id !== id) return c;
+          const newSettled = Math.round(c.settledAmount + settledAmount);
+          const status: Credit["status"] =
+            newSettled >= c.amount ? "settled" : "partially-settled";
+          patch = { settledAmount: newSettled, status, settledAt };
+          return { ...c, settledAmount: newSettled, status, settledAt };
+        });
+        setOfflineCollection(u, "credits", next);
+        return next;
+      });
+      if (patch) {
+        persistOp(u, "credits", id, "update", patch);
+      }
+    },
+    [requireUid]
+  );
 
   const addAccount = useCallback(async (values: AccountValues) => {
     const u = requireUid();
@@ -656,52 +652,27 @@ export function DataProvider({ children }: { children: ReactNode }) {
       setOfflineCollection(u, "accounts", next);
       return next;
     });
-
-    if (!u.startsWith("offline_")) {
-      const ref = doc(userCollection(u, "accounts"), id);
-      void runWrite(setDoc(ref, stripUndefined(account)));
-    }
+    persistOp(u, "accounts", id, "set", account as unknown as Record<string, unknown>);
     return id;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid]);
+  }, [requireUid]);
 
   const updateAccountRecord = useCallback(async (id: string, values: Partial<AccountValues>) => {
     const u = requireUid();
+    const patch = {
+      ...values,
+      ...(values.name !== undefined ? { name: values.name.trim() } : {}),
+      ...(values.openingBalance !== undefined
+        ? { openingBalance: Math.round(values.openingBalance) }
+        : {}),
+      updatedAt: Date.now(),
+    };
     setAccounts((prev) => {
-      const next = prev.map((a) =>
-        a.id === id
-          ? {
-              ...a,
-              ...values,
-              name: values.name?.trim() ?? a.name,
-              openingBalance:
-                values.openingBalance === undefined
-                  ? a.openingBalance
-                  : Math.round(values.openingBalance),
-              updatedAt: Date.now(),
-            }
-          : a
-      );
+      const next = prev.map((a) => (a.id === id ? { ...a, ...patch } : a));
       setOfflineCollection(u, "accounts", next);
       return next;
     });
-
-    if (!u.startsWith("offline_")) {
-      void runWrite(
-        updateDoc(
-          doc(getDb(), "users", u, "accounts", id),
-          stripUndefined({
-            ...values,
-            name: values.name?.trim(),
-            openingBalance:
-              values.openingBalance === undefined ? undefined : Math.round(values.openingBalance),
-            updatedAt: Date.now(),
-          })
-        )
-      );
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid]);
+    persistOp(u, "accounts", id, "update", patch as Record<string, unknown>);
+  }, [requireUid]);
 
   const deleteAccount = useCallback(async (id: string) => {
     const u = requireUid();
@@ -710,12 +681,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       setOfflineCollection(u, "accounts", next);
       return next;
     });
-
-    if (!u.startsWith("offline_")) {
-      void runWrite(deleteDoc(doc(getDb(), "users", u, "accounts", id)));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid]);
+    persistOp(u, "accounts", id, "delete");
+  }, [requireUid]);
 
   const addIncome = useCallback(async (values: IncomeValues) => {
     const u = requireUid();
@@ -734,14 +701,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
       setOfflineCollection(u, "incomes", next);
       return next;
     });
-
-    if (!u.startsWith("offline_")) {
-      const ref = doc(userCollection(u, "incomes"), id);
-      void runWrite(setDoc(ref, stripUndefined(income)));
-    }
+    persistOp(u, "incomes", id, "set", income as unknown as Record<string, unknown>);
     return id;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid]);
+  }, [requireUid]);
 
   const deleteIncome = useCallback(async (id: string) => {
     const u = requireUid();
@@ -750,12 +712,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       setOfflineCollection(u, "incomes", next);
       return next;
     });
-
-    if (!u.startsWith("offline_")) {
-      void runWrite(deleteDoc(doc(getDb(), "users", u, "incomes", id)));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid]);
+    persistOp(u, "incomes", id, "delete");
+  }, [requireUid]);
 
   const addTransfer = useCallback(async (values: TransferValues) => {
     const u = requireUid();
@@ -775,14 +733,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
       setOfflineCollection(u, "transfers", next);
       return next;
     });
-
-    if (!u.startsWith("offline_")) {
-      const ref = doc(userCollection(u, "transfers"), id);
-      void runWrite(setDoc(ref, stripUndefined(transfer)));
-    }
+    persistOp(u, "transfers", id, "set", transfer as unknown as Record<string, unknown>);
     return id;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid]);
+  }, [requireUid]);
 
   const deleteTransfer = useCallback(async (id: string) => {
     const u = requireUid();
@@ -791,12 +744,16 @@ export function DataProvider({ children }: { children: ReactNode }) {
       setOfflineCollection(u, "transfers", next);
       return next;
     });
+    persistOp(u, "transfers", id, "delete");
+  }, [requireUid]);
 
-    if (!u.startsWith("offline_")) {
-      void runWrite(deleteDoc(doc(getDb(), "users", u, "transfers", id)));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid]);
+  const hasLocalData =
+    hydratedUid === uid &&
+    (categories.length > 0 ||
+      accounts.length > 0 ||
+      expenses.length > 0 ||
+      people.length > 0 ||
+      groups.length > 0);
 
   const value = useMemo<DataContextValue>(
     () => ({
@@ -807,12 +764,14 @@ export function DataProvider({ children }: { children: ReactNode }) {
         a.date < b.date ? 1 : a.date > b.date ? -1 : b.createdAt - a.createdAt
       ),
       settlements: [...settlements].sort((a, b) => b.createdAt - a.createdAt),
+      credits: [...credits].sort((a, b) => b.createdAt - a.createdAt),
       accounts: [...accounts].sort((a, b) => a.createdAt - b.createdAt),
       incomes: [...incomes].sort((a, b) => b.createdAt - a.createdAt),
       transfers: [...transfers].sort((a, b) =>
         a.date < b.date ? 1 : a.date > b.date ? -1 : b.createdAt - a.createdAt
       ),
-      loading: authLoading || (Boolean(uid) && pending > 0),
+      // Never block screens on network loading once local cache is hydrated.
+      loading: authLoading || (Boolean(uid) && pending > 0 && !hasLocalData),
       error,
       resolveName,
       resolveCategory,
@@ -832,6 +791,10 @@ export function DataProvider({ children }: { children: ReactNode }) {
       deleteExpense,
       addSettlement,
       deleteSettlement,
+      addCredit,
+      updateCredit,
+      deleteCredit,
+      settleCredit,
       addAccount,
       updateAccount: updateAccountRecord,
       deleteAccount,
@@ -846,12 +809,14 @@ export function DataProvider({ children }: { children: ReactNode }) {
       groups,
       expenses,
       settlements,
+      credits,
       accounts,
       incomes,
       transfers,
       authLoading,
       uid,
       pending,
+      hasLocalData,
       error,
       resolveName,
       resolveCategory,
@@ -871,6 +836,10 @@ export function DataProvider({ children }: { children: ReactNode }) {
       deleteExpense,
       addSettlement,
       deleteSettlement,
+      addCredit,
+      updateCredit,
+      deleteCredit,
+      settleCredit,
       addAccount,
       updateAccountRecord,
       deleteAccount,

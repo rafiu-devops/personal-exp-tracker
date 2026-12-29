@@ -1,11 +1,11 @@
-"use client";
+﻿"use client";
 
 import { useState } from "react";
 import Link from "next/link";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Button, Input } from "@/components/ui";
-import { GoogleIcon } from "@/components/icons";
+import { ClayButton, ClayInput } from "@/components/clay";
+import { GoogleIcon, EyeIcon, EyeOffIcon } from "@/components/icons";
 import { friendlyError, useAuth } from "@/lib/auth-context";
 import { loginSchema, type LoginValues } from "@/lib/validation";
 import { useToast } from "@/components/toast";
@@ -17,6 +17,8 @@ export default function LoginPage() {
   const online = useOnline();
   const [submitting, setSubmitting] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
+  const [serverError, setServerError] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
 
   const {
     register,
@@ -28,21 +30,23 @@ export default function LoginPage() {
   });
 
   const onSubmit = async (values: LoginValues) => {
+    setServerError("");
     setSubmitting(true);
     try {
       await signIn(values.email, values.password);
-      toast(!online ? "Signed in offline. Welcome back!" : "Welcome back!", "success");
-    } catch (error) {
-      toast(friendlyError(error), "error");
+      toast("Welcome back!", "success");
+    } catch (error: unknown) {
+      setServerError(friendlyError(error));
     } finally {
       setSubmitting(false);
     }
   };
 
   const onGoogle = async () => {
+    setServerError("");
     if (!online) {
       toast(
-        "Continue with Google requires an internet connection. Please connect or use email & password.",
+        "Continue with Google requires an internet connection.",
         "info"
       );
       return;
@@ -50,85 +54,99 @@ export default function LoginPage() {
     setGoogleLoading(true);
     try {
       await signInWithGoogle();
-    } catch (error) {
-      toast(friendlyError(error), "error");
+      toast("Welcome back!", "success");
+    } catch (error: unknown) {
+      setServerError(friendlyError(error));
     } finally {
       setGoogleLoading(false);
     }
   };
 
   return (
-    <div className="rounded-3xl border border-white/25 bg-slate-950/45 p-6 sm:p-8 shadow-2xl backdrop-blur-2xl text-white space-y-5">
-      {!online && (
-        <div className="rounded-2xl border border-amber-400/30 bg-amber-400/20 px-3.5 py-2.5 text-xs font-medium text-amber-200">
-          You&apos;re offline. You can sign in with email &amp; password. Your data is saved locally and will auto-sync when online.
+    <div className="w-full space-y-4">
+      <h2
+        className="text-xl font-semibold text-foreground"
+        style={{ fontFamily: "var(--font-fredoka), system-ui, sans-serif" }}
+      >
+        Welcome back
+      </h2>
+
+      {serverError && (
+        <div
+          role="alert"
+          className="rounded-[20px] bg-negative/10 px-3.5 py-2.5 text-xs font-medium text-negative shadow-clay-inset"
+        >
+          {serverError}
         </div>
       )}
 
       <form onSubmit={handleSubmit(onSubmit)} className="space-y-4" noValidate>
-        <div>
-          <label className="mb-1.5 block text-sm font-medium text-white/90">Email</label>
-          <Input
-            variant="auth"
-            type="email"
-            autoComplete="email"
-            placeholder="you@example.com"
-            {...register("email")}
-          />
-          {errors.email?.message && (
-            <p className="mt-1 text-xs font-medium text-rose-300">{errors.email.message}</p>
-          )}
-        </div>
+        <ClayInput
+          label="Email"
+          type="email"
+          autoComplete="email"
+          placeholder="you@example.com"
+          error={errors.email?.message}
+          {...register("email")}
+          disabled={submitting}
+        />
 
-        <div>
-          <label className="mb-1.5 block text-sm font-medium text-white/90">Password</label>
-          <Input
-            variant="auth"
-            type="password"
+        <div className="relative">
+          <ClayInput
+            label="Password"
+            type={showPassword ? "text" : "password"}
             autoComplete="current-password"
             placeholder="••••••••"
+            error={errors.password?.message}
             {...register("password")}
+            disabled={submitting}
           />
-          {errors.password?.message && (
-            <p className="mt-1 text-xs font-medium text-rose-300">{errors.password.message}</p>
-          )}
+          <button
+            type="button"
+            onClick={() => setShowPassword((prev) => !prev)}
+            aria-label={showPassword ? "Hide password" : "Show password"}
+            className="absolute right-3 top-[38px] text-inactive-icon transition hover:text-foreground"
+          >
+            {showPassword ? <EyeOffIcon className="h-4 w-4" /> : <EyeIcon className="h-4 w-4" />}
+          </button>
         </div>
 
-        <Button
+        <ClayButton
           type="submit"
+          variant="primary"
           fullWidth
           size="lg"
           loading={submitting}
-          className="bg-indigo-600 hover:bg-indigo-500 text-white font-bold shadow-lg shadow-indigo-950/40 rounded-2xl h-12 text-base transition active:scale-[0.99]"
+          disabled={submitting}
         >
           Sign in
-        </Button>
+        </ClayButton>
       </form>
 
-      <div className="flex items-center gap-3 text-xs text-white/60">
-        <span className="h-px flex-1 bg-white/20" />
-        or
-        <span className="h-px flex-1 bg-white/20" />
+      <div className="flex items-center gap-3 text-xs text-foreground/50">
+        <span className="h-px flex-1 bg-foreground/10" />
+        <span>or</span>
+        <span className="h-px flex-1 bg-foreground/10" />
       </div>
 
-      <Button
+      <ClayButton
         type="button"
-        variant="ghost"
+        variant="raised"
         fullWidth
         size="lg"
         loading={googleLoading}
+        disabled={!online || googleLoading}
         onClick={onGoogle}
-        className="bg-slate-900/80 hover:bg-slate-900 border border-white/25 text-white font-semibold rounded-2xl h-12 shadow-md transition active:scale-[0.99]"
       >
         <GoogleIcon className="h-5 w-5" />
         Continue with Google
-      </Button>
+      </ClayButton>
 
-      <p className="text-center text-sm text-white/80">
+      <p className="text-center text-sm text-foreground/60">
         New here?{" "}
         <Link
           href="/register"
-          className="font-semibold text-indigo-200 hover:text-white underline-offset-4 hover:underline transition"
+          className="font-semibold text-brand underline-offset-4 transition hover:underline"
         >
           Create an account
         </Link>

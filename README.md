@@ -26,12 +26,30 @@ Built with **Next.js 16 (App Router)**, **React 19**, **TypeScript**,
 | `app/(app)/*` | Authenticated app (dashboard, expenses, groups, people, reports, settings) |
 | `lib/split.ts` | Split engine (equal / exact / percentage) |
 | `lib/balances.ts` | Ledger + balance summaries |
+| `components/categories/category-manager.tsx` | Category add/edit/delete, opened from Expenses |
 | `lib/data-context.tsx` | Firestore subscriptions and all CRUD |
 | `lib/auth-context.tsx` | Firebase Auth state + profile |
 | `firestore.rules` | Per-user access rules |
 
 All amounts are stored as **integers in whole rupees (PKR)**. Data is scoped to
 `users/{uid}/{categories|people|groups|expenses|settlements}`.
+
+## Illustrations & icons
+
+Categories, accounts and empty states use full-colour illustrations from
+[`@fluentui-emoji/react`](https://www.npmjs.com/package/@fluentui-emoji/react)
+instead of platform emoji or text glyphs, so they render identically on every
+device and stay available offline.
+
+- `lib/illustrations.ts` holds the semantic icon keys, picker options and the
+  legacy emoji resolver.
+- `components/illustrations.tsx` maps those keys to Fluent Emoji components via
+  the `<Illustration name="…" />` API.
+- New records store semantic keys (for example `food`, `cash`). Existing
+  Firestore records that still contain emoji are resolved on read, so no data
+  migration is required.
+- Line icons in `components/icons.tsx` remain for navigation and compact
+  controls where an illustrated glyph would be too heavy.
 
 ## Getting started
 

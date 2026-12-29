@@ -1,6 +1,7 @@
-"use client";
+﻿"use client";
 
 import { useEffect, useState } from "react";
+import { Illustration } from "@/components/illustrations";
 import { Button, Card } from "@/components/ui";
 
 interface BeforeInstallPromptEvent extends Event {
@@ -35,10 +36,10 @@ export function InstallApp() {
 
   if (installed) {
     return (
-      <Card className="flex items-center gap-3">
-        <span className="text-2xl">✅</span>
-        <div>
-          <p className="font-semibold">App installed</p>
+      <Card className="settings-install-card">
+        <span className="settings-install-icon"><Illustration name="installed" size={24} /></span>
+        <div className="settings-install-copy">
+          <p className="settings-install-title">App installed</p>
           <p className="text-sm text-foreground/55">
             Expenza is running as an installed app.
           </p>
@@ -48,34 +49,29 @@ export function InstallApp() {
   }
 
   return (
-    <Card className="space-y-3">
-      <div className="flex items-center gap-3">
-        <span className="text-2xl">📲</span>
-        <div>
-          <p className="font-semibold">Install on your phone</p>
-          <p className="text-sm text-foreground/55">
-            Use Expenza like a native app — full screen, with an icon on your home screen.
-          </p>
+      <Card className="settings-install-card">
+        <span className="settings-install-icon"><Illustration name="install" size={24} /></span>
+        <div className="settings-install-copy">
+          <p className="settings-install-title">Install on your phone</p>
         </div>
-      </div>
       {deferred ? (
         <Button
-          fullWidth
+          className="settings-install-button"
           onClick={async () => {
             await deferred.prompt();
             await deferred.userChoice;
             setDeferred(null);
           }}
         >
-          Install App
+          Install
         </Button>
       ) : isIOS ? (
-        <p className="rounded-xl bg-surface-muted px-3 py-2 text-sm text-foreground/70">
+        <p className="settings-install-hint">
           Tap the <strong>Share</strong> button in Safari, then choose{" "}
           <strong>Add to Home Screen</strong>.
         </p>
       ) : (
-        <p className="rounded-xl bg-surface-muted px-3 py-2 text-sm text-foreground/70">
+        <p className="settings-install-hint">
           Open your browser menu and choose <strong>Install app</strong> /{" "}
           <strong>Add to Home Screen</strong>.
         </p>
@@ -83,3 +79,4 @@ export function InstallApp() {
     </Card>
   );
 }
+

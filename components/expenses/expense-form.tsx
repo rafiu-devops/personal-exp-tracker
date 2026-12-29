@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -25,15 +25,18 @@ import { useOnline } from "@/lib/online";
 import { SELF_ID } from "@/lib/types";
 import { expenseFormSchema, type ExpenseFormValues } from "@/lib/validation";
 import type { Expense } from "@/lib/types";
+import { AmountField, DatePicker } from "@/components/clay/extended";
 
 export function ExpenseForm({
   initial,
   defaultKind = "personal",
   defaultGroupId = "",
+  onSaved,
 }: {
   initial?: Expense;
   defaultKind?: Expense["kind"];
   defaultGroupId?: string;
+  onSaved?: (id: string) => void;
 }) {
   const router = useRouter();
   const { profile } = useAuth();
@@ -58,7 +61,27 @@ export function ExpenseForm({
         ((initial?.kind ?? defaultKind) === "shared" ? [SELF_ID] : []),
       splitType: initial?.splitType ?? "equal",
       entries: initial?.splits
-        ? initial.splits.map((s) => ({ personId: s.personId, value: s.owedAmount }))
+        ? initial.splitType === "percentage" && initial.amount > 0
+          ? initial.splits.map((s, idx, arr) => {
+              if (idx < arr.length - 1) {
+                return {
+                  personId: s.personId,
+                  value: Math.round((s.owedAmount / initial.amount) * 10000) / 100,
+                };
+              }
+              const prior = arr
+                .slice(0, -1)
+                .reduce(
+                  (acc, item) =>
+                    acc + Math.round((item.owedAmount / initial.amount) * 10000) / 100,
+                  0
+                );
+              return {
+                personId: s.personId,
+                value: Math.round((100 - prior) * 100) / 100,
+              };
+            })
+          : initial.splits.map((s) => ({ personId: s.personId, value: s.owedAmount }))
         : [],
     }),
     [initial, defaultKind, defaultGroupId]
@@ -102,14 +125,20 @@ export function ExpenseForm({
       if (initial) {
         await updateExpense(initial.id, values);
         toast("Expense updated", "success");
-        router.push(`/expenses/detail?id=${initial.id}`);
+        if (onSaved) {
+          onSaved(initial.id);
+        } else {
+          router.push(`/expenses/detail?id=${initial.id}`);
+        }
       } else {
         const id = await addExpense(values);
         toast("Expense saved", "success");
-        // Offline, fall back to the (already cached) list if the detail route is unavailable.
-        router.push(online ? `/expenses/detail?id=${id}` : "/expenses");
+        if (onSaved) {
+          onSaved(id);
+        } else {
+          router.push(online ? `/expenses/detail?id=${id}` : "/expenses");
+        }
       }
-      if (online) router.refresh();
     } catch (error) {
       toast(friendlyError(error), "error");
     } finally {
@@ -126,7 +155,13 @@ export function ExpenseForm({
       setValue("payerId", SELF_ID, { shouldValidate: false });
       setValue(
         "entries",
-        members.map((pid) => ({ personId: pid, value: splitType === "percentage" ? 100 / members.length : 0 }))
+        members.map((pid, idx) => {
+          if (splitType !== "percentage") return { personId: pid, value: 0 };
+          const base = Math.floor((100 / members.length) * 100) / 100;
+          if (idx < members.length - 1) return { personId: pid, value: base };
+          const rest = Math.round((100 - base * (members.length - 1)) * 100) / 100;
+          return { personId: pid, value: rest };
+        })
       );
     }
   };
@@ -134,7 +169,7 @@ export function ExpenseForm({
   const splitError = (errors as Record<string, { message?: string }>).splitError?.message;
 
   return (
-    <form onSubmit={handleSubmit(onSubmit)} className="space-y-4 pb-4" noValidate>
+    <form onSubmit={handleSubmit(onSubmit)} className="expense-form space-y-4 pb-4" noValidate>
       <SegmentedControl
         value={kind}
         onChange={(next) => {
@@ -149,23 +184,8 @@ export function ExpenseForm({
         ]}
       />
 
-      <Card className="space-y-4">
-        <FormField label="Amount" error={errors.amount?.message}>
-          <div className="relative">
-            <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-lg font-semibold text-foreground/40">
-              Rs
-            </span>
-            <input
-              type="number"
-              inputMode="decimal"
-              min={0}
-              step="1"
-              placeholder="0"
-              className="w-full rounded-2xl border border-border bg-surface py-3 pl-12 pr-4 text-2xl font-bold text-foreground outline-none transition placeholder:text-foreground/45 focus:border-brand focus:ring-2 focus:ring-brand/20"
-              {...register("amount")}
-            />
-          </div>
-        </FormField>
+      <Card className="expense-form-card space-y-4">
+        <AmountField label="Amount" value={String(watch("amount") ?? "")} onChange={(value) => setValue("amount", value === "" ? "" as unknown as number : Number(value), { shouldValidate:true })} error={errors.amount?.message} />
 
         <FormField label="Title (optional)" error={errors.title?.message}>
           <Input placeholder="e.g. Dinner with friends" {...register("title")} />
@@ -179,15 +199,13 @@ export function ExpenseForm({
         </FormField>
 
         <div className="grid grid-cols-2 gap-3">
-          <FormField label="Date" error={errors.date?.message}>
-            <Input type="date" {...register("date")} />
-          </FormField>
+          <DatePicker label="Date" value={watch("date")} onChange={(value) => setValue("date", value, { shouldValidate: true })} />
           <FormField label="Account">
             <Select {...register("accountId")}>
               <option value="">Unassigned</option>
               {accounts.map((account) => (
                 <option key={account.id} value={account.id}>
-                  {account.icon} {account.name}
+                  {account.name}
                 </option>
               ))}
             </Select>
@@ -195,7 +213,7 @@ export function ExpenseForm({
         </div>
 
         <FormField label="Note (optional)">
-          <Textarea placeholder="Anything worth remembering…" {...register("note")} />
+          <Textarea placeholder="Anything worth remembering..." {...register("note")} />
         </FormField>
       </Card>
 
@@ -231,16 +249,17 @@ export function ExpenseForm({
           />
 
           {(splitError || errors.participantIds?.message || errors.payerId?.message) && (
-            <p className="rounded-xl bg-negative/10 px-3 py-2 text-sm text-negative">
+            <p className="rounded-[24px] bg-negative/10 px-3 py-2 text-sm text-negative">
               {splitError || errors.participantIds?.message || errors.payerId?.message}
             </p>
           )}
         </Card>
       )}
 
-      <Button type="submit" size="lg" fullWidth loading={saving}>
+      <Button type="submit" size="lg" fullWidth loading={saving} className="expense-save-button">
         {initial ? "Save changes" : "Save expense"}
       </Button>
     </form>
   );
 }
+

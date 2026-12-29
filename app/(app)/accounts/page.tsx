@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useMemo, useCallback, useState } from "react";
 import { PageHeader } from "@/components/layout/page-header";
@@ -24,6 +24,7 @@ import {
   TransferIcon,
   TrashIcon,
 } from "@/components/icons";
+import { Illustration } from "@/components/illustrations";
 import { useAuth } from "@/lib/auth-context";
 import { useData } from "@/lib/data-context";
 import { useBalanceVisibility } from "@/lib/balance-visibility";
@@ -31,16 +32,21 @@ import { useToast } from "@/components/toast";
 import { friendlyError } from "@/lib/errors";
 import {
   ACCOUNT_TYPES,
+  ACCOUNT_COLOR_CHOICES,
   DEFAULT_ACCOUNTS,
   accountTypeMeta,
   computeAccountBalances,
   totalAccountBalance,
 } from "@/lib/accounts";
 import { formatDate, formatMoney, todayISO } from "@/lib/format";
+import {
+  ACCOUNT_ICON_OPTIONS,
+  resolveIllustrationName,
+} from "@/lib/illustrations";
 import type { Account, AccountType } from "@/lib/types";
+import { ConfirmDialog } from "@/components/clay";
+import { DatePicker } from "@/components/clay/extended";
 
-const ICON_CHOICES = ["💵", "👛", "🏦", "💳", "💰", "🪙", "📱", "🏧", "🧾", "🎁"];
-const COLOR_CHOICES = ["#22c55e", "#0ea5e9", "#8b5cf6", "#f59e0b", "#ef4444", "#ec4899", "#14b8a6", "#64748b"];
 
 export default function AccountsPage() {
   const { profile } = useAuth();
@@ -48,11 +54,13 @@ export default function AccountsPage() {
     accounts,
     expenses,
     settlements,
+    credits,
     incomes,
     transfers,
     addAccount,
     updateAccount,
     deleteAccount,
+    addIncome,
     addTransfer,
     deleteTransfer,
   } = useData();
@@ -61,8 +69,8 @@ export default function AccountsPage() {
   const currency = profile?.currency ?? "PKR";
 
   const balances = useMemo(
-    () => computeAccountBalances(accounts, expenses, settlements, incomes, transfers),
-    [accounts, expenses, settlements, incomes, transfers]
+    () => computeAccountBalances(accounts, expenses, settlements, incomes, transfers, credits),
+    [accounts, expenses, settlements, incomes, transfers, credits]
   );
   const balanceById = useMemo(
     () => new Map(balances.map((b) => [b.accountId, b])),
@@ -82,13 +90,23 @@ export default function AccountsPage() {
   const [name, setName] = useState("");
   const [type, setType] = useState<AccountType>("cash");
   const [opening, setOpening] = useState("0");
-  const [icon, setIcon] = useState("💵");
-  const [color, setColor] = useState("#22c55e");
+  const [icon, setIcon] = useState<string>(ACCOUNT_ICON_OPTIONS[0].name);
+  const [color, setColor] = useState(ACCOUNT_TYPES[0].color);
   const [saving, setSaving] = useState(false);
 
-  const [detail, setDetail] = useState<Account | null>(null);
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const detail = detailId ? accounts.find((a) => a.id === detailId) ?? null : null;
   const [confirm, setConfirm] = useState<Account | null>(null);
   const [deleting, setDeleting] = useState(false);
+
+  const [confirmTransferId, setConfirmTransferId] = useState<string | null>(null);
+
+  const [incomeOpen, setIncomeOpen] = useState(false);
+  const [incomeAccountId, setIncomeAccountId] = useState("");
+  const [incomeAmount, setIncomeAmount] = useState("");
+  const [incomeDate, setIncomeDate] = useState(todayISO());
+  const [incomeNote, setIncomeNote] = useState("");
+  const [savingIncome, setSavingIncome] = useState(false);
 
   const [transferOpen, setTransferOpen] = useState(false);
   const [transferFrom, setTransferFrom] = useState("");
@@ -103,8 +121,8 @@ export default function AccountsPage() {
     setName("");
     setType("cash");
     setOpening("0");
-    setIcon("💵");
-    setColor("#22c55e");
+    setIcon(ACCOUNT_ICON_OPTIONS[0].name);
+    setColor(ACCOUNT_TYPES[0].color);
     setFormOpen(true);
   };
 
@@ -113,7 +131,7 @@ export default function AccountsPage() {
     setName(account.name);
     setType(account.type);
     setOpening(String(account.openingBalance));
-    setIcon(account.icon);
+    setIcon(resolveIllustrationName(account.icon));
     setColor(account.color);
     setFormOpen(true);
   };
@@ -226,11 +244,58 @@ export default function AccountsPage() {
       await deleteAccount(confirm.id);
       toast("Account removed", "success");
       setConfirm(null);
-      setDetail(null);
+      setDetailId(null);
     } catch {
       toast("Could not remove the account", "error");
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const openIncome = (accountId?: string) => {
+    setIncomeAccountId(accountId || accounts[0]?.id || "");
+    setIncomeAmount("");
+    setIncomeDate(todayISO());
+    setIncomeNote("");
+    setIncomeOpen(true);
+  };
+
+  const saveIncome = async () => {
+    const amount = Math.round(Number(incomeAmount));
+    if (!incomeAccountId) {
+      toast("Choose an account", "error");
+      return;
+    }
+    if (!Number.isFinite(amount) || amount <= 0) {
+      toast("Enter an amount greater than 0", "error");
+      return;
+    }
+    setSavingIncome(true);
+    try {
+      await addIncome({
+        accountId: incomeAccountId,
+        amount,
+        date: incomeDate,
+        note: incomeNote,
+      });
+      toast("Income added", "success");
+      setIncomeOpen(false);
+    } catch (error) {
+      toast(friendlyError(error), "error");
+    } finally {
+      setSavingIncome(false);
+    }
+  };
+
+  const confirmDeleteTransfer = async () => {
+    if (!confirmTransferId) return;
+    try {
+      await deleteTransfer(confirmTransferId);
+      toast("Transfer removed", "success");
+    } catch (error) {
+      toast(friendlyError(error), "error");
+    } finally {
+      setConfirmTransferId(null);
     }
   };
 
@@ -243,6 +308,15 @@ export default function AccountsPage() {
       amount: number;
       tone?: "positive" | "negative" | "neutral";
     }> = [];
+    for (const income of incomes) {
+      if (income.accountId !== detail.id) continue;
+      rows.push({
+        key: `i-${income.id}`,
+        date: income.date,
+        label: income.note?.trim() || "Income",
+        amount: income.amount,
+      });
+    }
     for (const expense of expenses) {
       if (expense.accountId !== detail.id || expense.payerId !== "self") continue;
       rows.push({
@@ -273,7 +347,7 @@ export default function AccountsPage() {
         rows.push({
           key: `tf-${transfer.id}`,
           date: transfer.date,
-          label: `Transfer out → ${accountName(transfer.toAccountId)}`,
+          label: `Transfer out to ${accountName(transfer.toAccountId)}`,
           amount: -transfer.amount,
           tone: "neutral",
         });
@@ -281,20 +355,56 @@ export default function AccountsPage() {
         rows.push({
           key: `tf-${transfer.id}`,
           date: transfer.date,
-          label: `Transfer in ← ${accountName(transfer.fromAccountId)}`,
+          label: `Transfer in from ${accountName(transfer.fromAccountId)}`,
           amount: transfer.amount,
           tone: "neutral",
         });
       }
     }
+    for (const credit of credits) {
+      if (credit.accountId !== detail.id) continue;
+      const settled = Math.max(0, credit.settledAmount ?? 0);
+      if (credit.type === "given") {
+        rows.push({
+          key: `cg-${credit.id}`,
+          date: credit.date,
+          label: credit.note?.trim() || "Credit lent",
+          amount: -credit.amount,
+        });
+        if (settled > 0) {
+          rows.push({
+            key: `cgs-${credit.id}`,
+            date: credit.date,
+            label: "Credit repaid",
+            amount: settled,
+          });
+        }
+      } else {
+        rows.push({
+          key: `cr-${credit.id}`,
+          date: credit.date,
+          label: credit.note?.trim() || "Credit borrowed",
+          amount: credit.amount,
+        });
+        if (settled > 0) {
+          rows.push({
+            key: `crs-${credit.id}`,
+            date: credit.date,
+            label: "Credit repaid",
+            amount: -settled,
+          });
+        }
+      }
+    }
     return rows.sort((a, b) => (a.date < b.date ? 1 : -1));
-  }, [detail, incomes, expenses, settlements, transfers, accountName]);
+  }, [detail, incomes, expenses, settlements, transfers, credits, accountName]);
 
   return (
-    <div className="space-y-5">
+    <div className="accounts-page space-y-5">
       <PageHeader
         title="Accounts"
         subtitle="Cash, wallet, savings & cards"
+        back="/dashboard"
         actions={
           <div className="flex items-center gap-2">
             {accounts.length > 1 && (
@@ -319,7 +429,7 @@ export default function AccountsPage() {
         }
       />
 
-      <Card className="bg-gradient-to-br from-brand to-indigo-500 text-brand-foreground">
+      <Card className="accounts-total-card">
         <div className="flex items-start justify-between gap-3">
           <div>
             <p className="text-sm/relaxed opacity-80">Total balance</p>
@@ -331,7 +441,7 @@ export default function AccountsPage() {
             type="button"
             onClick={toggle}
             aria-label={hidden ? "Show balances" : "Hide balances"}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/15 transition hover:bg-white/25 active:scale-95"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-surface/15 transition hover:bg-surface/25 active:scale-95"
           >
             {hidden ? <EyeOffIcon className="h-5 w-5" /> : <EyeIcon className="h-5 w-5" />}
           </button>
@@ -340,7 +450,7 @@ export default function AccountsPage() {
 
       {accounts.length === 0 ? (
         <EmptyState
-          icon="💳"
+          icon={<Illustration name="card" size={40} />}
           title="No accounts yet"
           description="Create cash, wallet, savings and card accounts with an opening balance to track every rupee."
           action={
@@ -358,20 +468,20 @@ export default function AccountsPage() {
               <button
                 key={account.id}
                 type="button"
-                onClick={() => setDetail(account)}
-                className="flex w-full items-center gap-3 rounded-2xl border border-border bg-surface px-4 py-3 text-left transition hover:bg-surface-muted"
+                onClick={() => setDetailId(account.id)}
+                className="accounts-row transition-transform active:scale-[.98]"
               >
                 <span
-                  className="flex h-11 w-11 items-center justify-center rounded-xl text-lg"
-                  style={{ background: `${account.color}22` }}
+                  className="accounts-row-icon"
+                  style={{ background: account.color }}
                 >
-                  {account.icon}
+                  <Illustration name={account.icon} size={24} />
                 </span>
-                <div className="min-w-0 flex-1">
+                <div className="min-w-0 flex-1 text-left">
                   <p className="truncate font-semibold">{account.name}</p>
                   <p className="truncate text-xs text-foreground/50">{meta.label}</p>
                 </div>
-                <div className="text-right">
+                <div className="shrink-0 text-right">
                   <p className="font-semibold tabular-nums">
                     {hidden ? "••••" : formatMoney(bucket?.balance ?? 0, currency)}
                   </p>
@@ -382,16 +492,19 @@ export default function AccountsPage() {
               </button>
             );
           })}
-          <div className="flex gap-3">
-            <Button variant="secondary" fullWidth onClick={openNew}>
+          <div className="grid grid-cols-2 gap-3 pt-1">
+            <Button variant="secondary" onClick={openNew} className="w-full">
               <PlusIcon className="h-4 w-4" /> Add account
             </Button>
-            {accounts.length > 1 && (
-              <Button variant="secondary" fullWidth onClick={() => openTransfer()}>
-                <TransferIcon className="h-4 w-4" /> Transfer
-              </Button>
-            )}
+            <Button variant="secondary" onClick={() => openIncome()} className="w-full">
+              <PlusIcon className="h-4 w-4" /> Add income
+            </Button>
           </div>
+          {accounts.length > 1 && (
+            <Button variant="secondary" fullWidth onClick={() => openTransfer()}>
+              <TransferIcon className="h-4 w-4" /> Transfer
+            </Button>
+          )}
         </div>
       )}
 
@@ -425,7 +538,7 @@ export default function AccountsPage() {
                   active={type === meta.type}
                   onClick={() => chooseType(meta.type)}
                 >
-                  <span>{meta.icon}</span>
+                  <Illustration name={meta.icon} size={16} />
                   {meta.label}
                 </Chip>
               ))}
@@ -444,11 +557,24 @@ export default function AccountsPage() {
 
           <div>
             <Label>Icon</Label>
-            <div className="flex flex-wrap gap-2">
-              {ICON_CHOICES.map((emoji) => (
-                <Chip key={emoji} active={icon === emoji} onClick={() => setIcon(emoji)}>
-                  <span className="text-base">{emoji}</span>
-                </Chip>
+            <div className="grid grid-cols-5 gap-2">
+              {ACCOUNT_ICON_OPTIONS.map((option) => (
+                <button
+                  key={option.name}
+                  type="button"
+                  onClick={() => setIcon(option.name)}
+                  title={option.label}
+                  aria-label={option.label}
+                  aria-pressed={icon === option.name}
+                  className={
+                    "flex h-10 items-center justify-center rounded-[24px] border-0 transition " +
+                    (icon === option.name
+                      ? "border-0 bg-brand/10"
+                      : "border-0 bg-surface-muted hover:bg-surface")
+                  }
+                >
+                  <Illustration name={option.name} size={22} />
+                </button>
               ))}
             </div>
           </div>
@@ -456,14 +582,14 @@ export default function AccountsPage() {
           <div>
             <Label>Colour</Label>
             <div className="flex flex-wrap gap-2">
-              {COLOR_CHOICES.map((c) => (
+              {ACCOUNT_COLOR_CHOICES.map((c) => (
                 <button
                   key={c}
                   type="button"
                   onClick={() => setColor(c)}
                   className={
                     "h-8 w-8 rounded-full transition " +
-                    (color === c ? "ring-2 ring-brand ring-offset-2 ring-offset-surface" : "")
+                    (color === c ? "shadow-clay-inset" : "")
                   }
                   style={{ background: c }}
                   aria-label={`Colour ${c}`}
@@ -477,13 +603,16 @@ export default function AccountsPage() {
       {/* Account detail */}
       <Sheet
         open={detail !== null}
-        onClose={() => setDetail(null)}
+        onClose={() => setDetailId(null)}
         title={detail?.name ?? ""}
         footer={
           detail ? (
             <div className="flex flex-wrap gap-3">
-              <Button variant="secondary" fullWidth onClick={() => openEdit(detail)}>
+              <Button variant="secondary" fullWidth onClick={() => { openEdit(detail); setDetailId(null); }}>
                 <EditIcon className="h-4 w-4" /> Edit
+              </Button>
+              <Button variant="soft" fullWidth onClick={() => { openIncome(detail.id); setDetailId(null); }}>
+                <PlusIcon className="h-4 w-4" /> Income
               </Button>
               {accounts.length > 1 && (
                 <Button
@@ -491,7 +620,7 @@ export default function AccountsPage() {
                   fullWidth
                   onClick={() => {
                     openTransfer(detail.id);
-                    setDetail(null);
+                    setDetailId(null);
                   }}
                 >
                   <TransferIcon className="h-4 w-4" /> Transfer
@@ -535,7 +664,7 @@ export default function AccountsPage() {
                   {detailActivity.map((row) => (
                     <div
                       key={row.key}
-                      className="flex items-center gap-3 rounded-xl bg-surface-muted px-3 py-2"
+                      className="flex items-center gap-3 rounded-[24px] bg-surface-muted px-3 py-2"
                     >
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-medium">{row.label}</p>
@@ -567,7 +696,7 @@ export default function AccountsPage() {
               ).length === 0 ? (
                 <p className="text-sm text-foreground/55">No transfers recorded.</p>
               ) : (
-                <Card className="divide-y divide-border p-0">
+                <Card className="gap-2 p-0">
                   {transfers
                     .filter(
                       (t) => t.fromAccountId === detail.id || t.toAccountId === detail.id
@@ -602,7 +731,7 @@ export default function AccountsPage() {
                           </span>
                           <button
                             type="button"
-                            onClick={() => deleteTransfer(transfer.id)}
+                            onClick={() => setConfirmTransferId(transfer.id)}
                             className="flex h-7 w-7 items-center justify-center rounded-full text-negative hover:bg-negative/10"
                             aria-label="Delete transfer"
                           >
@@ -636,7 +765,7 @@ export default function AccountsPage() {
             <Select value={transferFrom} onChange={(e) => setTransferFrom(e.target.value)}>
               {accounts.map((account) => (
                 <option key={account.id} value={account.id}>
-                  {account.icon} {account.name}
+                  {account.name}
                 </option>
               ))}
             </Select>
@@ -645,7 +774,7 @@ export default function AccountsPage() {
             <Select value={transferTo} onChange={(e) => setTransferTo(e.target.value)}>
               {accounts.map((account) => (
                 <option key={account.id} value={account.id}>
-                  {account.icon} {account.name}
+                  {account.name}
                 </option>
               ))}
             </Select>
@@ -660,9 +789,7 @@ export default function AccountsPage() {
               placeholder="0"
             />
           </FormField>
-          <FormField label="Date">
-            <Input type="date" value={transferDate} onChange={(e) => setTransferDate(e.target.value)} />
-          </FormField>
+          <DatePicker label="Date" value={transferDate} onChange={setTransferDate} />
           <FormField label="Note (optional)">
             <Textarea
               value={transferNote}
@@ -673,26 +800,75 @@ export default function AccountsPage() {
         </div>
       </Sheet>
 
-      {/* Delete confirm */}
+      {/* Add income */}
       <Sheet
+        open={incomeOpen}
+        onClose={() => setIncomeOpen(false)}
+        title="Add income"
+        footer={
+          <Button fullWidth loading={savingIncome} onClick={saveIncome}>
+            Save income
+          </Button>
+        }
+      >
+        <div className="space-y-4">
+          <FormField label="Account">
+            <Select value={incomeAccountId} onChange={(e) => setIncomeAccountId(e.target.value)}>
+              {accounts.map((account) => (
+                <option key={account.id} value={account.id}>
+                  {account.name}
+                </option>
+              ))}
+            </Select>
+          </FormField>
+          <FormField label="Amount">
+            <Input
+              type="number"
+              inputMode="decimal"
+              min={0}
+              value={incomeAmount}
+              onChange={(e) => setIncomeAmount(e.target.value)}
+              placeholder="0"
+            />
+          </FormField>
+          <DatePicker label="Date" value={incomeDate} onChange={setIncomeDate} />
+          <FormField label="Note (optional)">
+            <Textarea
+              value={incomeNote}
+              onChange={(e) => setIncomeNote(e.target.value)}
+              placeholder="e.g. Salary, top-up, freelance"
+            />
+          </FormField>
+        </div>
+      </Sheet>
+
+      {/* Transfer confirm */}
+      <ConfirmDialog
+        open={confirmTransferId !== null}
+        onClose={() => setConfirmTransferId(null)}
+        title="Delete transfer?"
+        confirmLabel="Delete"
+        onConfirm={confirmDeleteTransfer}
+      >
+        <p className="text-sm text-foreground/70">
+          This transfer will be removed and both account balances will recalculate.
+        </p>
+      </ConfirmDialog>
+
+      {/* Delete confirm */}
+      <ConfirmDialog
         open={confirm !== null}
         onClose={() => setConfirm(null)}
         title="Delete account?"
-        footer={
-          <div className="flex gap-3">
-            <Button variant="secondary" fullWidth onClick={() => setConfirm(null)}>
-              Cancel
-            </Button>
-            <Button variant="danger" fullWidth loading={deleting} onClick={removeAccount}>
-              Delete
-            </Button>
-          </div>
-        }
+        confirmLabel="Delete account"
+        loading={deleting}
+        onConfirm={removeAccount}
       >
         <p className="text-sm text-foreground/70">
           {confirm?.name} will be removed. Expenses that used it stay in your ledger.
         </p>
-      </Sheet>
+      </ConfirmDialog>
     </div>
   );
 }
+

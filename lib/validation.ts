@@ -48,7 +48,7 @@ export const groupSchema = z.object({
 
 export const categorySchema = z.object({
   name: z.string().trim().min(1, "Category name is required").max(40),
-  icon: z.string().trim().min(1).max(8),
+  icon: z.string().trim().min(1).max(32),
   color: z.string().trim().min(1).max(20),
 });
 
@@ -76,7 +76,7 @@ export const accountSchema = z.object({
   name: z.string().trim().min(1, "Account name is required").max(40),
   type: z.enum(["cash", "wallet", "savings", "card", "other"]),
   openingBalance: z.coerce.number().default(0),
-  icon: z.string().trim().min(1).max(8).optional(),
+  icon: z.string().trim().min(1).max(32).optional(),
   color: z.string().trim().min(1).max(20).optional(),
 });
 
@@ -153,6 +153,17 @@ export const settlementSchema = z.object({
   groupId: z.string().optional().or(z.literal("")),
 });
 
+export const creditSchema = z.object({
+  personId: z.string().min(1, "Select a person"),
+  type: z.enum(["given", "received"]),
+  amount: z.coerce
+    .number({ message: "Enter a valid amount" })
+    .positive("Amount must be greater than 0"),
+  date: z.string().min(1, "Please choose a date"),
+  note: z.string().trim().max(300).optional().or(z.literal("")),
+  accountId: z.string().optional().or(z.literal("")),
+});
+
 export type LoginValues = z.infer<typeof loginSchema>;
 export type RegisterValues = z.infer<typeof registerSchema>;
 export type PersonValues = z.infer<typeof personSchema>;
@@ -163,3 +174,4 @@ export type AccountValues = z.infer<typeof accountSchema>;
 export type IncomeValues = z.infer<typeof incomeSchema>;
 export type ExpenseFormValues = z.infer<typeof expenseFormSchema>;
 export type SettlementValues = z.infer<typeof settlementSchema>;
+export type CreditValues = z.infer<typeof creditSchema>;

@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useMemo, useState } from "react";
 import { PageHeader } from "@/components/layout/page-header";
@@ -14,26 +14,35 @@ import {
   Sheet,
 } from "@/components/ui";
 import { EditIcon, PlusIcon, TrashIcon } from "@/components/icons";
+import { Illustration } from "@/components/illustrations";
 import { SettlementSheet, type SettlementPreset } from "@/components/settlement/settlement-sheet";
+import { useAuth } from "@/lib/auth-context";
 import { useData } from "@/lib/data-context";
 import { useToast } from "@/components/toast";
 import { friendlyError } from "@/lib/errors";
 import { computeSelfLedger } from "@/lib/balances";
 import { formatDate, formatMoney } from "@/lib/format";
 import { SELF_ID } from "@/lib/types";
+import { ConfirmDialog } from "@/components/clay";
 
 export default function PeoplePage() {
+  const { profile } = useAuth();
+  const currency = profile?.currency ?? "PKR";
   const {
     people,
     expenses,
     settlements,
+    credits,
     addPerson,
     updatePerson,
     deletePerson,
     resolveName,
   } = useData();
   const { toast } = useToast();
-  const ledger = useMemo(() => computeSelfLedger(expenses, settlements), [expenses, settlements]);
+  const ledger = useMemo(
+    () => computeSelfLedger(expenses, settlements, undefined, credits),
+    [expenses, settlements, credits]
+  );
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -121,16 +130,17 @@ export default function PeoplePage() {
   };
 
   return (
-    <div className="space-y-4">
+    <div className="people-page space-y-4">
       <PageHeader
         title="People"
         subtitle={`${people.length} contact${people.length === 1 ? "" : "s"}`}
+        back="/dashboard"
         actions={
           <button
             type="button"
             onClick={openAdd}
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-brand/10 text-brand"
-            aria-label="Add person"
+            className="people-add-button"
+            aria-label="Add contact"
           >
             <PlusIcon className="h-5 w-5" />
           </button>
@@ -139,7 +149,7 @@ export default function PeoplePage() {
 
       {people.length === 0 ? (
         <EmptyState
-          icon="🙋"
+          icon={<Illustration name="person" size={40} />}
           title="No people yet"
           description="Add the friends you split expenses with. You can track who owes whom."
           action={
@@ -155,23 +165,15 @@ export default function PeoplePage() {
                 key={p.id}
                 type="button"
                 onClick={() => setDetailId(p.id)}
-                className="flex w-full items-center gap-3 rounded-2xl border border-border bg-surface px-3.5 py-3 text-left transition hover:bg-surface-muted"
+                className="people-row transition-transform active:scale-[.97]"
               >
                 <Avatar name={p.name} size={42} />
                 <div className="min-w-0 flex-1">
-                  <p className="truncate font-semibold">{p.name}</p>
-                  <p className="truncate text-xs text-foreground/50">
-                    {p.phone || p.email || (net === 0 ? "Settled up" : "Shared expenses")}
-                  </p>
+                  <p className="truncate">{p.name}</p>
                 </div>
-                {net !== 0 && (
-                  <div className="text-right">
-                    <MoneyText amount={Math.abs(net)} className="font-semibold" />
-                    <p className="text-[11px] text-foreground/45">
-                      {net > 0 ? "owes you" : "you owe"}
-                    </p>
-                  </div>
-                )}
+                <span className={net === 0 ? "people-status people-status-settled" : net > 0 ? "people-status people-status-owed" : "people-status people-status-owe"}>
+                  {net === 0 ? "Settled up" : net > 0 ? `Owes you ${formatMoney(net, currency)}` : `You owe ${formatMoney(Math.abs(net), currency)}`}
+                </span>
               </button>
             );
           })}
@@ -232,7 +234,7 @@ export default function PeoplePage() {
                         (net > 0 ? "text-positive" : net < 0 ? "text-negative" : "")
                       }
                     >
-                      {net === 0 ? "Settled up" : formatMoney(Math.abs(net))}
+                      {net === 0 ? "Settled up" : formatMoney(Math.abs(net), currency)}
                     </p>
                     {net !== 0 && (
                       <p className="mt-0.5 text-xs text-foreground/50">
@@ -256,7 +258,7 @@ export default function PeoplePage() {
                 >
                   Settle up
                 </Button>
-                <Button size="sm" variant="secondary" onClick={() => openEdit(person.id)}>
+                <Button size="sm" variant="secondary" onClick={() => { openEdit(person.id); setDetailId(null); }}>
                   <EditIcon className="h-4 w-4" /> Edit
                 </Button>
                 <Button size="sm" variant="danger" onClick={() => setConfirmId(person.id)}>
@@ -275,9 +277,9 @@ export default function PeoplePage() {
                     tx.type === "expense" ? (
                       <div
                         key={`e-${tx.expense.id}`}
-                        className="flex items-center gap-3 rounded-xl bg-surface-muted px-3 py-2"
+                        className="flex items-center gap-3 rounded-[24px] bg-surface-muted px-3 py-2"
                       >
-                        <span className="text-lg">🧾</span>
+                        <Illustration name="bills" size={20} />
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-sm font-medium">
                             {tx.expense.title?.trim() || "Expense"}
@@ -288,14 +290,14 @@ export default function PeoplePage() {
                               : `${resolveName(tx.expense.payerId)} paid · ${formatDate(tx.expense.date)}`}
                           </p>
                         </div>
-                        <MoneyText amount={tx.expense.amount} className="text-sm font-medium" />
+                        <MoneyText amount={tx.expense.amount} currency={currency} className="text-sm font-medium" />
                       </div>
                     ) : (
                       <div
                         key={`s-${tx.settlement.id}`}
-                        className="flex items-center gap-3 rounded-xl bg-surface-muted px-3 py-2"
+                        className="flex items-center gap-3 rounded-[24px] bg-surface-muted px-3 py-2"
                       >
-                        <span className="text-lg">✅</span>
+                        <Illustration name="success" size={20} />
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-sm font-medium">
                             {tx.settlement.fromPersonId === SELF_ID
@@ -304,7 +306,7 @@ export default function PeoplePage() {
                           </p>
                           <p className="text-xs text-foreground/50">{formatDate(tx.settlement.date)}</p>
                         </div>
-                        <MoneyText amount={tx.settlement.amount} className="text-sm font-medium" />
+                        <MoneyText amount={tx.settlement.amount} currency={currency} className="text-sm font-medium" />
                       </div>
                     )
                   )}
@@ -315,26 +317,19 @@ export default function PeoplePage() {
         )}
       </Sheet>
 
-      <Sheet
+      <ConfirmDialog
         open={confirmPerson !== null}
         onClose={() => setConfirmId(null)}
         title="Remove person?"
-        footer={
-          <div className="flex gap-3">
-            <Button variant="secondary" fullWidth onClick={() => setConfirmId(null)}>
-              Cancel
-            </Button>
-            <Button variant="danger" fullWidth loading={deleting} onClick={remove}>
-              Remove
-            </Button>
-          </div>
-        }
+        confirmLabel="Remove person"
+        loading={deleting}
+        onConfirm={remove}
       >
         <p className="text-sm text-foreground/70">
           {confirmPerson?.name} will be removed from your contacts. Past expenses and
           balances stay intact.
         </p>
-      </Sheet>
+      </ConfirmDialog>
 
       <SettlementSheet
         open={preset !== null}
@@ -344,3 +339,4 @@ export default function PeoplePage() {
     </div>
   );
 }
+

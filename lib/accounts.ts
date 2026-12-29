@@ -2,26 +2,30 @@ import { SELF_ID } from "./types";
 import type {
   Account,
   AccountType,
+  Credit,
   Expense,
   Settlement,
   Income,
   Transfer,
 } from "./types";
+import type { AccountIconName } from "./illustrations";
 import { monthKey } from "./format";
 
-/** Metadata for each account type, used to build pickers and icons. */
+/** Metadata for each account type, used to build pickers and illustrations. */
 export const ACCOUNT_TYPES: Array<{
   type: AccountType;
   label: string;
-  icon: string;
+  icon: AccountIconName;
   color: string;
 }> = [
-  { type: "cash", label: "Cash", icon: "💵", color: "#22c55e" },
-  { type: "wallet", label: "Wallet", icon: "👛", color: "#0ea5e9" },
-  { type: "savings", label: "Savings", icon: "🏦", color: "#8b5cf6" },
-  { type: "card", label: "Card", icon: "💳", color: "#f59e0b" },
-  { type: "other", label: "Other", icon: "💰", color: "#64748b" },
+  { type: "cash", label: "Cash", icon: "cash", color: "#22c55e" },
+  { type: "wallet", label: "Wallet", icon: "wallet", color: "#0ea5e9" },
+  { type: "savings", label: "Savings", icon: "savings", color: "#8b5cf6" },
+  { type: "card", label: "Card", icon: "card", color: "#f59e0b" },
+  { type: "other", label: "Other", icon: "money", color: "#64748b" },
 ];
+
+export const ACCOUNT_COLOR_CHOICES = ["#22c55e", "#0ea5e9", "#8b5cf6", "#f59e0b", "#ef4444", "#ec4899", "#14b8a6", "#64748b"];
 
 export function accountTypeMeta(type: AccountType) {
   return ACCOUNT_TYPES.find((t) => t.type === type) ?? ACCOUNT_TYPES[ACCOUNT_TYPES.length - 1];
@@ -30,10 +34,10 @@ export function accountTypeMeta(type: AccountType) {
 export const DEFAULT_ACCOUNTS: Array<
   Pick<Account, "name" | "type" | "icon" | "color" | "openingBalance" | "archived">
 > = [
-  { name: "Cash", type: "cash", icon: "💵", color: "#22c55e", openingBalance: 0, archived: false },
-  { name: "Wallet", type: "wallet", icon: "👛", color: "#0ea5e9", openingBalance: 0, archived: false },
-  { name: "Savings", type: "savings", icon: "🏦", color: "#8b5cf6", openingBalance: 0, archived: false },
-  { name: "Card", type: "card", icon: "💳", color: "#f59e0b", openingBalance: 0, archived: false },
+  { name: "Cash", type: "cash", icon: "cash", color: "#22c55e", openingBalance: 0, archived: false },
+  { name: "Wallet", type: "wallet", icon: "wallet", color: "#0ea5e9", openingBalance: 0, archived: false },
+  { name: "Savings", type: "savings", icon: "savings", color: "#8b5cf6", openingBalance: 0, archived: false },
+  { name: "Card", type: "card", icon: "card", color: "#f59e0b", openingBalance: 0, archived: false },
 ];
 
 export interface AccountBalance {
@@ -91,7 +95,8 @@ export function computeAccountBalances(
   expenses: Expense[],
   settlements: Settlement[],
   incomes: Income[] = [],
-  transfers: Transfer[] = []
+  transfers: Transfer[] = [],
+  credits: Credit[] = []
 ): AccountBalance[] {
   const map = new Map<string, AccountBalance>();
   const byType = buildByTypeMap(accounts);
@@ -140,6 +145,20 @@ export function computeAccountBalances(
   for (const transfer of transfers) {
     bump(transfer.fromAccountId, "transferOut", transfer.amount);
     bump(transfer.toAccountId, "transferIn", transfer.amount);
+  }
+
+  for (const credit of credits) {
+    if (!credit.accountId) continue;
+    const settled = Math.max(0, credit.settledAmount ?? 0);
+    if (credit.type === "given") {
+      // Lent out: money left the account; repayments come back in.
+      bump(credit.accountId, "spent", credit.amount);
+      if (settled > 0) bump(credit.accountId, "received", settled);
+    } else {
+      // Borrowed: money entered the account; repayments leave the account.
+      bump(credit.accountId, "received", credit.amount);
+      if (settled > 0) bump(credit.accountId, "spent", settled);
+    }
   }
 
   const result: AccountBalance[] = [];

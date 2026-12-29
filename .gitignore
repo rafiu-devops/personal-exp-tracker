@@ -48,3 +48,9 @@ next-env.d.ts
 .firebase/
 firebase-debug.log
 firestore-debug.log
+
+# docs, guidelines & markdown (keep README.md)
+*.md
+!README.md
+docs/
+.claude/
