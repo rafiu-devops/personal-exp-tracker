@@ -6,6 +6,7 @@ import { useAuth } from "@/lib/auth-context";
 import { ClayCard } from "@/components/clay";
 import { Spinner } from "@/components/ui";
 import { ExpenzaPinwheelSvg } from "@/components/logo";
+import { InstallAppPrompt } from "@/components/pwa/install-app";
 import { EXPENZA_BRAND } from "@/lib/theme";
 
 export default function AuthLayout({ children }: { children: React.ReactNode }) {
@@ -52,6 +53,7 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
           </ClayCard>
         )}
       </div>
+      <InstallAppPrompt />
     </div>
   );
 }
