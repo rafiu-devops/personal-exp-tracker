@@ -172,7 +172,7 @@ function BrandMark({ size, exiting, reduced }: { size: string; exiting: boolean;
         width: size,
         height: size,
         borderRadius: "50%",
-        backgroundColor: "var(--clay-logo-disc)",
+        background: "var(--clay-logo-disc)",
         boxShadow: "var(--shadow-splash-mark)",
       }}
       initial={reduced ? { scale: 1, opacity: 1 } : { scale: 0.45, opacity: 0 }}
