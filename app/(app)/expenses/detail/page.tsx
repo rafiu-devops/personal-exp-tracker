@@ -20,6 +20,7 @@ import { Illustration } from "@/components/illustrations";
 import { SettlementSheet, type SettlementPreset } from "@/components/settlement/settlement-sheet";
 import { useAuth } from "@/lib/auth-context";
 import { useData } from "@/lib/data-context";
+import { useEditExpenseSheet } from "@/components/expenses/edit-expense-sheet";
 import { useToast } from "@/components/toast";
 import { computeSelfLedger } from "@/lib/balances";
 import { formatDate, formatMoney } from "@/lib/format";
@@ -43,6 +44,7 @@ function ExpenseDetailInner() {
     loading,
   } = useData();
   const { toast } = useToast();
+  const { openEditExpense } = useEditExpenseSheet();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [preset, setPreset] = useState<SettlementPreset | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -108,13 +110,14 @@ function ExpenseDetailInner() {
         back="/expenses"
         actions={
           <div className="flex items-center gap-1">
-            <Link
-              href={`/expenses/edit?id=${expense.id}`}
+            <button
+              type="button"
+              onClick={() => openEditExpense({ expense })}
               className="flex h-9 w-9 items-center justify-center rounded-full text-foreground/70 transition hover:bg-surface-muted"
               aria-label="Edit"
             >
               <EditIcon className="h-5 w-5" />
-            </Link>
+            </button>
             <button
               type="button"
               onClick={() => setConfirmOpen(true)}

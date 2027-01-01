@@ -13,6 +13,7 @@ import {
   AddExpenseProvider,
   useAddExpenseSheet,
 } from "@/components/expenses/add-expense-sheet";
+import { EditExpenseProvider } from "@/components/expenses/edit-expense-sheet";
 
 function ShellInner({ children }: { children: ReactNode }) {
   const pathname = usePathname();
@@ -65,7 +66,9 @@ export function AppShell({ children }: { children: ReactNode }) {
   return (
     <SidebarProvider>
       <AddExpenseProvider>
-        <ShellInner>{children}</ShellInner>
+        <EditExpenseProvider>
+          <ShellInner>{children}</ShellInner>
+        </EditExpenseProvider>
       </AddExpenseProvider>
     </SidebarProvider>
   );

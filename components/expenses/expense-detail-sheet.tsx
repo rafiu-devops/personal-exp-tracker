@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useMemo, useState } from "react";
 import {
   Avatar,
@@ -20,6 +19,7 @@ import {
 } from "@/components/settlement/settlement-sheet";
 import { useAuth } from "@/lib/auth-context";
 import { useData } from "@/lib/data-context";
+import { useEditExpenseSheet } from "@/components/expenses/edit-expense-sheet";
 import { useToast } from "@/components/toast";
 import { computeSelfLedger } from "@/lib/balances";
 import { formatDate, formatMoney } from "@/lib/format";
@@ -43,6 +43,7 @@ export function ExpenseDetailSheet({ expense, onClose }: ExpenseDetailSheetProps
     deleteExpense,
   } = useData();
   const { toast } = useToast();
+  const { openEditExpense } = useEditExpenseSheet();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [preset, setPreset] = useState<SettlementPreset | null>(null);
@@ -94,13 +95,16 @@ export function ExpenseDetailSheet({ expense, onClose }: ExpenseDetailSheetProps
         footer={
           liveExpense ? (
             <div className="grid grid-cols-2 gap-3">
-              <Link
-                href={`/expenses/edit?id=${liveExpense.id}`}
-                onClick={onClose}
-                className="inline-flex h-12 items-center justify-center gap-2 rounded-[20px] bg-surface-muted px-4 text-sm font-semibold text-foreground shadow-clay transition active:scale-[.98]"
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  onClose();
+                  openEditExpense({ expense: liveExpense });
+                }}
+                className="h-12 w-full"
               >
                 <EditIcon className="h-4 w-4" /> Edit
-              </Link>
+              </Button>
               <Button
                 variant="danger"
                 onClick={() => setConfirmOpen(true)}
