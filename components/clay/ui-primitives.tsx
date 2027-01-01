@@ -196,6 +196,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSel
     const triggerId = id ?? generatedId;
     const [open, setOpen] = useState(false);
     const [localValue, setLocalValue] = useState(String(defaultValue ?? ""));
+    const rootRef = useRef<HTMLDivElement>(null);
     const options = Children.toArray(children).filter((child) => typeof child === "object" && child !== null && "props" in child) as ReactElement<{ value?: string; children?: ReactNode; disabled?: boolean }>[];
     const selected = String(value ?? localValue ?? "");
     const selectedOption = options.find((option) => String(option.props.value ?? option.props.children) === selected);
@@ -208,8 +209,19 @@ export const Select = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSel
       onChange?.({ target: { value: nextValue, name }, currentTarget: { value: nextValue, name } } as unknown as React.ChangeEvent<HTMLSelectElement>);
       setOpen(false);
     };
+    // Close dropdown when clicking outside the select component.
+    useEffect(() => {
+      if (!open) return;
+      const onDocumentClick = (e: MouseEvent) => {
+        if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+          setOpen(false);
+        }
+      };
+      document.addEventListener("mousedown", onDocumentClick);
+      return () => document.removeEventListener("mousedown", onDocumentClick);
+    }, [open]);
     return (
-      <div className={cn("clay-select-root", className)}>
+      <div ref={rootRef} className={cn("clay-select-root", className)}>
         <select ref={hiddenSelectRef} id={triggerId} name={name} value={value} defaultValue={defaultValue} onChange={onChange} tabIndex={-1} aria-hidden="true" className="clay-select-native" {...rest}>{children}</select>
         <button type="button" disabled={disabled} aria-haspopup="listbox" aria-expanded={open} aria-controls={`${triggerId}-options`} onClick={() => setOpen((current) => !current)} onBlur={onBlur as unknown as React.FocusEventHandler<HTMLButtonElement>} className="clay-select-trigger">
           <span>{selectedOption?.props.children ?? "Select…"}</span><span aria-hidden="true" className="clay-select-chevron">⌄</span>
